@@ -1,0 +1,18 @@
+name = "mynote-sync-api"
+main = "src/index.ts"
+compatibility_date = "2026-01-01"
+
+# Create your D1 database with:
+#   npx wrangler d1 create mynote-db
+# Then copy this file to wrangler.toml and replace the placeholder database_id below.
+[[d1_databases]]
+binding = "DB"
+database_name = "mynote-db"
+database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+migrations_dir = "migrations"
+
+# Create your R2 bucket with:
+#   npx wrangler r2 bucket create mynote-attachments
+[[r2_buckets]]
+binding = "ATTACHMENTS"
+bucket_name = "mynote-attachments"
