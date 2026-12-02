@@ -20,6 +20,7 @@ export interface ImportedNotePayload {
   createdAt?: string;
   updatedAt?: string;
   notebookName?: string;
+  fallbackNotebookName?: string;
   isPinned?: boolean;
   sourceFilePath?: string;
   enexResources?: EnexResource[];
@@ -28,6 +29,7 @@ export interface ImportedNotePayload {
 export interface ImportSelectionResult {
   upnxPaths: string[];
   notes: ImportedNotePayload[];
+  enexFileCount: number;
 }
 
 function sanitizeFilename(name: string): string {
@@ -117,6 +119,12 @@ function normalizeFilePathInput(raw: string): string {
   return trimmed;
 }
 
+function extractNotebookNameFromEnexPath(path: string): string | undefined {
+  const base = path.split(/[/\\]/).pop()?.trim() ?? '';
+  const name = base.replace(/\.enex$/i, '').trim();
+  return name || undefined;
+}
+
 /**
  * Parses explicit local file paths (`.upnx`, `.md`, `.html`, `.enex`, `.txt`) into import payloads.
  */
@@ -126,6 +134,7 @@ export async function parseImportFilePaths(
   const paths = rawPaths.map(normalizeFilePathInput).filter(Boolean);
   const upnxPaths: string[] = [];
   const notes: ImportedNotePayload[] = [];
+  let enexFileCount = 0;
 
   for (const path of paths) {
     const lower = path.toLowerCase();
@@ -137,6 +146,8 @@ export async function parseImportFilePaths(
     const raw = await readTextFile(path);
 
     if (lower.endsWith('.enex')) {
+      enexFileCount += 1;
+      const fallbackNotebookName = extractNotebookNameFromEnexPath(path);
       const enexNotes = parseEnexXml(raw);
       for (const en of enexNotes) {
         notes.push({
@@ -146,6 +157,9 @@ export async function parseImportFilePaths(
           editorMode: 'wysiwyg',
           sourceUrl: en.sourceUrl,
           tags: en.tags,
+          createdAt: en.createdAt,
+          updatedAt: en.updatedAt,
+          fallbackNotebookName,
           enexResources: en.resources,
         });
       }
@@ -214,7 +228,7 @@ export async function parseImportFilePaths(
     });
   }
 
-  return { upnxPaths, notes };
+  return { upnxPaths, notes, enexFileCount };
 }
 
 /**
@@ -232,7 +246,7 @@ export async function importNotesFromFiles(): Promise<ImportSelectionResult> {
     ],
   });
 
-  if (!selected) return { upnxPaths: [], notes: [] };
+  if (!selected) return { upnxPaths: [], notes: [], enexFileCount: 0 };
   const paths = Array.isArray(selected) ? selected : [selected];
   return parseImportFilePaths(paths);
 }

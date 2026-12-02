@@ -640,14 +640,17 @@ export const useNotesStore = defineStore('notes', () => {
     };
   }
 
-  async function ensureNotebookByPath(pathStr: string): Promise<string | null> {
+  async function ensureNotebookByPath(
+    pathStr: string,
+  ): Promise<{ id: string | null; createdCount: number }> {
     const segments = pathStr
       .split(/[/\\]+/)
       .map((s) => s.trim())
       .filter(Boolean);
-    if (segments.length === 0) return null;
+    if (segments.length === 0) return { id: null, createdCount: 0 };
 
     let parentId: string | null = null;
+    let createdCount = 0;
     for (const seg of segments) {
       const existing = notebooks.value.find(
         (nb) =>
@@ -660,9 +663,10 @@ export const useNotesStore = defineStore('notes', () => {
         const created = await api.createNotebook({ name: seg, parentId });
         notebooks.value.push(created);
         parentId = created.id;
+        createdCount += 1;
       }
     }
-    return parentId;
+    return { id: parentId, createdCount };
   }
 
   function resolveRelativeImagePath(sourceFilePath: string, rawSrc: string): string | null {
@@ -720,9 +724,18 @@ export const useNotesStore = defineStore('notes', () => {
     }
 
     for (const item of selection.notes) {
-      const targetNotebookId = item.notebookName
-        ? ((await ensureNotebookByPath(item.notebookName)) ?? defaultNotebookId)
-        : defaultNotebookId;
+      const notebookPath =
+        item.notebookName ??
+        (item.fallbackNotebookName &&
+        (defaultNotebookId === null || selection.enexFileCount > 1)
+          ? item.fallbackNotebookName
+          : undefined);
+      let targetNotebookId = defaultNotebookId;
+      if (notebookPath) {
+        const resolved = await ensureNotebookByPath(notebookPath);
+        notebooksImported += resolved.createdCount;
+        targetNotebookId = resolved.id ?? defaultNotebookId;
+      }
 
       const tagIds: string[] = [];
       if (item.tags && item.tags.length > 0) {

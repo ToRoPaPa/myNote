@@ -13,7 +13,49 @@ export interface EnexNote {
   contentPlain: string;
   sourceUrl: string | null;
   tags: string[];
+  createdAt?: string;
+  updatedAt?: string;
   resources: EnexResource[];
+}
+
+/**
+ * Parses Evernote compact UTC timestamps (`YYYYMMDDTHHMMSSZ`) or ISO-8601 strings into normalized ISO UTC timestamps.
+ */
+export function parseEnexTimestamp(
+  raw: string | null | undefined,
+): string | undefined {
+  const trimmed = raw?.trim();
+  if (!trimmed) return undefined;
+
+  const compactMatch = trimmed.match(
+    /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z$/i,
+  );
+  if (compactMatch) {
+    const year = Number(compactMatch[1]);
+    const month = Number(compactMatch[2]);
+    const day = Number(compactMatch[3]);
+    const hour = Number(compactMatch[4]);
+    const minute = Number(compactMatch[5]);
+    const second = Number(compactMatch[6]);
+
+    const date = new Date(Date.UTC(year, month - 1, day, hour, minute, second));
+    if (
+      Number.isNaN(date.getTime()) ||
+      date.getUTCFullYear() !== year ||
+      date.getUTCMonth() + 1 !== month ||
+      date.getUTCDate() !== day ||
+      date.getUTCHours() !== hour ||
+      date.getUTCMinutes() !== minute ||
+      date.getUTCSeconds() !== second
+    ) {
+      return undefined;
+    }
+    return date.toISOString();
+  }
+
+  const parsedMs = Date.parse(trimmed);
+  if (Number.isNaN(parsedMs)) return undefined;
+  return new Date(parsedMs).toISOString();
 }
 
 const MD5_S = [
@@ -130,6 +172,12 @@ export function parseEnexXml(xmlText: string): EnexNote[] {
     const tags = Array.from(noteEl.querySelectorAll(':scope > tag'))
       .map((el) => el.textContent?.trim() ?? '')
       .filter(Boolean);
+    const createdAt = parseEnexTimestamp(
+      noteEl.querySelector(':scope > created')?.textContent,
+    );
+    const updatedAt =
+      parseEnexTimestamp(noteEl.querySelector(':scope > updated')?.textContent) ??
+      createdAt;
 
     const resources: EnexResource[] = [];
     const resourceByMd5 = new Map<string, EnexResource>();
@@ -195,6 +243,8 @@ export function parseEnexXml(xmlText: string): EnexNote[] {
       contentPlain: htmlToPlainText(contentHtml),
       sourceUrl,
       tags,
+      createdAt,
+      updatedAt,
       resources,
     });
   }
