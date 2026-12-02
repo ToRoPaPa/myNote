@@ -206,8 +206,8 @@ fn setup_system_tray(app: &tauri::App) -> tauri::Result<()> {
     Ok(())
 }
 
-#[cfg(all(target_os = "linux", debug_assertions))]
-fn ensure_linux_dev_desktop_icon() {
+#[cfg(target_os = "linux")]
+fn ensure_linux_desktop_icon() {
     let data_home = std::env::var_os("XDG_DATA_HOME")
         .filter(|v| !v.is_empty())
         .map(std::path::PathBuf::from)
@@ -374,14 +374,12 @@ pub fn run() {
             app.manage(AppState::new(db, attachments_dir));
             let _ = sync::try_auto_unlock_from_device(&app.state::<AppState>());
 
-            #[cfg(all(target_os = "linux", debug_assertions))]
-            ensure_linux_dev_desktop_icon();
+            #[cfg(target_os = "linux")]
+            ensure_linux_desktop_icon();
 
-            if let (Some(win), Some(icon)) = (
-                app.get_webview_window("main"),
-                app.default_window_icon(),
-            ) {
-                let _ = win.set_icon(icon.clone());
+            if let Some(win) = app.get_webview_window("main") {
+                let icon = tauri::include_image!("icons/128x128.png");
+                let _ = win.set_icon(icon);
             }
 
             restore_window_bounds(app);
@@ -444,6 +442,7 @@ pub fn run() {
             commands::clear_app_lock_passcode,
             commands::verify_app_lock_passcode,
             commands::import_upnx_backup,
+            commands::import_enex_file,
             commands::detect_upnote_backups,
             commands::read_import_text_file,
             commands::check_for_update,

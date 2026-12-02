@@ -380,6 +380,21 @@ export interface UpnxImportReport {
   attachmentsImported: number;
 }
 
+export interface EnexImportReport {
+  notebooksImported: number;
+  tagsImported: number;
+  notesImported: number;
+  attachmentsImported: number;
+}
+
+export interface ImportProgressEvent {
+  filename: string;
+  notesImported: number;
+  attachmentsImported: number;
+  percent: number;
+  stage: string;
+}
+
 export interface DetectedUpnoteBackup {
   filePath: string;
   filename: string;

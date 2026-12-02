@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import {
   Archive,
   ChevronDown,
@@ -11,7 +12,7 @@ import {
   Upload,
   X,
 } from 'lucide-vue-next';
-import type { DetectedUpnoteBackup } from '@mynote/shared';
+import type { DetectedUpnoteBackup, ImportProgressEvent } from '@mynote/shared';
 import * as api from '@/api/tauri';
 import { useNotesStore, type ImportSummary } from '@/stores/notes';
 import { useUiStore } from '@/stores/ui';
@@ -34,6 +35,23 @@ const errorMsg = ref<string | null>(null);
 const detectedBackups = ref<DetectedUpnoteBackup[]>([]);
 const showOlderBackups = ref(false);
 const manualPath = ref('');
+const progress = ref<ImportProgressEvent | null>(null);
+let unlistenProgress: UnlistenFn | null = null;
+
+onMounted(async () => {
+  try {
+    unlistenProgress = await listen<ImportProgressEvent>('import-progress', (evt) => {
+      progress.value = evt.payload;
+    });
+  } catch {
+    // Ignore outside Tauri runtime
+  }
+});
+
+onBeforeUnmount(() => {
+  unlistenProgress?.();
+  unlistenProgress = null;
+});
 
 const latestBackup = computed(() => detectedBackups.value[0] ?? null);
 const olderBackups = computed(() => detectedBackups.value.slice(1));
@@ -80,6 +98,7 @@ async function handleImportPath(filePath: string) {
   if (!clean || busy.value) return;
   busy.value = true;
   errorMsg.value = null;
+  progress.value = null;
   try {
     const res = await notesStore.importFromPaths([clean]);
     notifyAndClose(res);
@@ -87,6 +106,7 @@ async function handleImportPath(filePath: string) {
     errorMsg.value = err instanceof Error ? err.message : String(err);
   } finally {
     busy.value = false;
+    progress.value = null;
   }
 }
 
@@ -94,6 +114,7 @@ async function handleBrowseFiles() {
   if (busy.value) return;
   busy.value = true;
   errorMsg.value = null;
+  progress.value = null;
   try {
     const res = await notesStore.importFilesToNotes();
     if (res.notesImported > 0 || res.notebooksImported > 0) {
@@ -103,6 +124,7 @@ async function handleBrowseFiles() {
     errorMsg.value = err instanceof Error ? err.message : String(err);
   } finally {
     busy.value = false;
+    progress.value = null;
   }
 }
 </script>
@@ -280,10 +302,26 @@ async function handleBrowseFiles() {
 
         <div
           v-if="busy"
-          class="flex items-center gap-2 rounded-xl bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-200 dark:border-indigo-900 px-3 py-2.5 text-xs text-indigo-700 dark:text-indigo-200"
+          class="space-y-2 rounded-xl bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-200 dark:border-indigo-900 px-3 py-2.5 text-xs text-indigo-700 dark:text-indigo-200"
         >
-          <Loader2 class="h-4 w-4 animate-spin shrink-0" />
-          <span>正在解析並寫入筆記與附件，檔案較大時可能需要數秒，請稍候…</span>
+          <div class="flex items-center gap-2">
+            <Loader2 class="h-4 w-4 animate-spin shrink-0" />
+            <span v-if="progress" class="truncate">
+              正在匯入「{{ progress.filename }}」：已寫入 {{ progress.notesImported }} 篇筆記<template v-if="progress.attachmentsImported > 0">、{{ progress.attachmentsImported }} 個附件</template>（{{ progress.percent }}%）
+            </span>
+            <span v-else>
+              正在解析並寫入筆記與附件，檔案較大時可能需要數秒，請稍候…
+            </span>
+          </div>
+          <div
+            v-if="progress"
+            class="h-1.5 w-full overflow-hidden rounded-full bg-indigo-200/70 dark:bg-indigo-900/70"
+          >
+            <div
+              class="h-full bg-indigo-600 dark:bg-indigo-400 transition-all duration-150"
+              :style="{ width: `${progress.percent}%` }"
+            />
+          </div>
         </div>
 
         <div

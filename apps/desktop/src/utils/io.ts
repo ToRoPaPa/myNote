@@ -8,7 +8,6 @@ import {
   markdownToHtml,
   sanitizeHtml,
 } from '@/utils/content';
-import { parseEnexXml, type EnexResource } from '@/utils/enex';
 import { parseMarkdownFrontmatter } from '@/utils/frontmatter';
 
 export interface ImportedNotePayload {
@@ -21,16 +20,14 @@ export interface ImportedNotePayload {
   createdAt?: string;
   updatedAt?: string;
   notebookName?: string;
-  fallbackNotebookName?: string;
   isPinned?: boolean;
   sourceFilePath?: string;
-  enexResources?: EnexResource[];
 }
 
 export interface ImportSelectionResult {
   upnxPaths: string[];
+  enexPaths: string[];
   notes: ImportedNotePayload[];
-  enexFileCount: number;
 }
 
 function sanitizeFilename(name: string): string {
@@ -120,12 +117,6 @@ function normalizeFilePathInput(raw: string): string {
   return trimmed;
 }
 
-function extractNotebookNameFromEnexPath(path: string): string | undefined {
-  const base = path.split(/[/\\]/).pop()?.trim() ?? '';
-  const name = base.replace(/\.enex$/i, '').trim();
-  return name || undefined;
-}
-
 /**
  * Parses explicit local file paths (`.upnx`, `.md`, `.html`, `.enex`, `.txt`) into import payloads.
  */
@@ -134,8 +125,8 @@ export async function parseImportFilePaths(
 ): Promise<ImportSelectionResult> {
   const paths = rawPaths.map(normalizeFilePathInput).filter(Boolean);
   const upnxPaths: string[] = [];
+  const enexPaths: string[] = [];
   const notes: ImportedNotePayload[] = [];
-  let enexFileCount = 0;
 
   for (const path of paths) {
     const lower = path.toLowerCase();
@@ -144,28 +135,12 @@ export async function parseImportFilePaths(
       continue;
     }
 
-    const raw = await readImportTextFile(path);
-
     if (lower.endsWith('.enex')) {
-      enexFileCount += 1;
-      const fallbackNotebookName = extractNotebookNameFromEnexPath(path);
-      const enexNotes = parseEnexXml(raw);
-      for (const en of enexNotes) {
-        notes.push({
-          title: en.title,
-          contentHtml: en.contentHtml,
-          contentPlain: en.contentPlain,
-          editorMode: 'wysiwyg',
-          sourceUrl: en.sourceUrl,
-          tags: en.tags,
-          createdAt: en.createdAt,
-          updatedAt: en.updatedAt,
-          fallbackNotebookName,
-          enexResources: en.resources,
-        });
-      }
+      enexPaths.push(path);
       continue;
     }
+
+    const raw = await readImportTextFile(path);
 
     let title = extractTitleFromFilename(path);
     let contentHtml = '';
@@ -229,7 +204,7 @@ export async function parseImportFilePaths(
     });
   }
 
-  return { upnxPaths, notes, enexFileCount };
+  return { upnxPaths, enexPaths, notes };
 }
 
 /**
@@ -247,7 +222,7 @@ export async function importNotesFromFiles(): Promise<ImportSelectionResult> {
     ],
   });
 
-  if (!selected) return { upnxPaths: [], notes: [], enexFileCount: 0 };
+  if (!selected) return { upnxPaths: [], enexPaths: [], notes: [] };
   const paths = Array.isArray(selected) ? selected : [selected];
   return parseImportFilePaths(paths);
 }

@@ -1,3 +1,6 @@
+pub mod enex;
+pub use enex::import_enex_file;
+
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Read;
@@ -8,6 +11,7 @@ use chrono::{DateTime, TimeZone, Utc};
 use flate2::read::GzDecoder;
 use serde::Deserialize;
 use serde_json::Value;
+use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::Semaphore;
 
 use crate::attachments::{canonical_media_url, guess_mime_type, write_blob_if_missing};
@@ -17,7 +21,8 @@ use crate::crypto::sha256_hex;
 use crate::db::Database;
 use crate::error::AppError;
 use crate::models::{
-    CreateNoteInput, CreateNotebookInput, CreateTagInput, DetectedUpnoteBackup, UpnxImportReport,
+    CreateNoteInput, CreateNotebookInput, CreateTagInput, DetectedUpnoteBackup,
+    ImportProgressEvent, UpnxImportReport,
 };
 
 const LOCAL_UPNOTE_IMG_PREFIX: &str = "http://localhost:9425/images/";
@@ -183,7 +188,7 @@ fn strip_script_tags(html: &str) -> String {
     out
 }
 
-fn escape_html_text(text: &str) -> String {
+pub(super) fn escape_html_text(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
@@ -662,22 +667,55 @@ fn import_parsed_upnx_into_db(
 }
 
 pub async fn import_upnx_backup(
-    state: &AppState,
-    file_path: &str,
+    app: AppHandle,
+    file_path: String,
 ) -> Result<UpnxImportReport, AppError> {
-    let path = PathBuf::from(file_path);
-    let bytes = fs::read(&path)
-        .map_err(|e| AppError::InvalidInput(format!("無法讀取 .upnx 檔案：{e}")))?;
-    let parsed = parse_upnx_bytes(&bytes)?;
-    let images_dirs = discover_upnote_images_dirs(&path);
+    let filename = Path::new(&file_path)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("backup.upnx")
+        .to_string();
 
-    let (mut report, pending_remote) = {
+    let _ = app.emit(
+        "import-progress",
+        ImportProgressEvent {
+            filename: filename.clone(),
+            notes_imported: 0,
+            attachments_imported: 0,
+            percent: 5,
+            stage: "parsing".into(),
+        },
+    );
+
+    let app_bg = app.clone();
+    let (mut report, pending_remote) = tokio::task::spawn_blocking(move || {
+        let path = PathBuf::from(&file_path);
+        let bytes = fs::read(&path)
+            .map_err(|e| AppError::InvalidInput(format!("無法讀取 .upnx 檔案：{e}")))?;
+        let parsed = parse_upnx_bytes(&bytes)?;
+        let images_dirs = discover_upnote_images_dirs(&path);
+        let state = app_bg.state::<AppState>();
         let mut db = state
             .db
             .lock()
             .map_err(|_| AppError::Internal("Database mutex poisoned".into()))?;
-        import_parsed_upnx_into_db(&mut db, &state.attachments_dir, &images_dirs, parsed)?
-    };
+        import_parsed_upnx_into_db(&mut db, &state.attachments_dir, &images_dirs, parsed)
+    })
+    .await
+    .map_err(|e| AppError::Internal(format!("背景匯入工作失敗：{e}")))??;
+
+    let _ = app.emit(
+        "import-progress",
+        ImportProgressEvent {
+            filename: filename.clone(),
+            notes_imported: report.notes_imported,
+            attachments_imported: report.attachments_imported,
+            percent: if pending_remote.is_empty() { 100 } else { 75 },
+            stage: "importing".into(),
+        },
+    );
+
+    let state = app.state::<AppState>();
 
     // Best-effort bounded concurrent download for any images not found in UpNote's local cache
     if !pending_remote.is_empty() {
@@ -757,6 +795,17 @@ pub async fn import_upnx_backup(
                 }
             }
         }
+
+        let _ = app.emit(
+            "import-progress",
+            ImportProgressEvent {
+                filename,
+                notes_imported: report.notes_imported,
+                attachments_imported: report.attachments_imported,
+                percent: 100,
+                stage: "done".into(),
+            },
+        );
     }
 
     state.trigger_sync_soon();
@@ -915,17 +964,21 @@ pub fn detect_upnote_backups() -> Vec<DetectedUpnoteBackup> {
     scan_upnote_backup_roots(&default_upnote_backup_roots())
 }
 
-/// Reads an explicitly supplied text-based note import file (`.enex`, `.md`, `.html`, `.txt`)
-/// directly on the Rust side so manually pasted paths work across platforms without `@tauri-apps/plugin-fs` scope rejections.
-pub fn read_import_text_file(raw_path: &str) -> Result<String, AppError> {
-    let trimmed = raw_path.trim();
-    let unquoted = if (trimmed.starts_with('"') && trimmed.ends_with('"') && trimmed.len() >= 2)
+pub(super) fn unquote_import_path(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    if (trimmed.starts_with('"') && trimmed.ends_with('"') && trimmed.len() >= 2)
         || (trimmed.starts_with('\'') && trimmed.ends_with('\'') && trimmed.len() >= 2)
     {
         trimmed[1..trimmed.len() - 1].trim()
     } else {
         trimmed
-    };
+    }
+}
+
+/// Reads an explicitly supplied text-based note import file (`.enex`, `.md`, `.html`, `.txt`)
+/// directly on the Rust side so manually pasted paths work across platforms without `@tauri-apps/plugin-fs` scope rejections.
+pub fn read_import_text_file(raw_path: &str) -> Result<String, AppError> {
+    let unquoted = unquote_import_path(raw_path);
 
     if unquoted.is_empty() {
         return Err(AppError::InvalidInput("請輸入有效的檔案路徑".into()));

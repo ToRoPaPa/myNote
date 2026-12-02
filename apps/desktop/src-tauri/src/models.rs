@@ -320,6 +320,25 @@ pub struct UpnxImportReport {
     pub attachments_imported: usize,
 }
 
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EnexImportReport {
+    pub notebooks_imported: usize,
+    pub tags_imported: usize,
+    pub notes_imported: usize,
+    pub attachments_imported: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportProgressEvent {
+    pub filename: String,
+    pub notes_imported: usize,
+    pub attachments_imported: usize,
+    pub percent: u8,
+    pub stage: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DetectedUpnoteBackup {

@@ -840,7 +840,11 @@ export const useNotesStore = defineStore('notes', () => {
   async function importFromSelection(
     selection: ImportSelectionResult,
   ): Promise<ImportSummary> {
-    if (selection.upnxPaths.length === 0 && selection.notes.length === 0) {
+    if (
+      selection.upnxPaths.length === 0 &&
+      selection.enexPaths.length === 0 &&
+      selection.notes.length === 0
+    ) {
       return { notesImported: 0, notebooksImported: 0, attachmentsImported: 0 };
     }
 
@@ -859,13 +863,21 @@ export const useNotesStore = defineStore('notes', () => {
       attachmentsImported += report.attachmentsImported;
     }
 
+    const useEnexFilenameAsNotebook =
+      defaultNotebookId === null || selection.enexPaths.length > 1;
+    for (const enexPath of selection.enexPaths) {
+      const report = await api.importEnexFile(
+        enexPath,
+        defaultNotebookId,
+        useEnexFilenameAsNotebook,
+      );
+      notesImported += report.notesImported;
+      notebooksImported += report.notebooksImported;
+      attachmentsImported += report.attachmentsImported;
+    }
+
     for (const item of selection.notes) {
-      const notebookPath =
-        item.notebookName ??
-        (item.fallbackNotebookName &&
-        (defaultNotebookId === null || selection.enexFileCount > 1)
-          ? item.fallbackNotebookName
-          : undefined);
+      const notebookPath = item.notebookName;
       let targetNotebookId = defaultNotebookId;
       if (notebookPath) {
         const resolved = await ensureNotebookByPath(notebookPath);
@@ -905,23 +917,6 @@ export const useNotesStore = defineStore('notes', () => {
       let html = item.contentHtml;
       let htmlModified = false;
 
-      if (item.enexResources && item.enexResources.length > 0) {
-        for (const res of item.enexResources) {
-          const saved = await api.saveAttachmentBytes(
-            created.id,
-            res.filename,
-            res.bytes,
-            res.mimeType,
-          );
-          attachmentsImported += 1;
-          html = html.replaceAll(
-            `mynote-media://enex-pending/${res.md5}`,
-            saved.mediaUrl,
-          );
-        }
-        htmlModified = html !== item.contentHtml;
-      }
-
       if (item.sourceFilePath) {
         const doc = new DOMParser().parseFromString(html, 'text/html');
         const imgUrlsToReplace = new Map<string, string>();
@@ -959,7 +954,10 @@ export const useNotesStore = defineStore('notes', () => {
     await Promise.all([refreshNoteList(), refreshMetadata()]);
     if (lastCreated) {
       await setActiveNoteAndLoad(lastCreated);
-    } else if (selection.upnxPaths.length > 0 && notes.value.length > 0) {
+    } else if (
+      (selection.upnxPaths.length > 0 || selection.enexPaths.length > 0) &&
+      notes.value.length > 0
+    ) {
       await selectNote(notes.value[0].id);
     }
     refreshSyncPending();

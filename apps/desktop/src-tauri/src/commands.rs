@@ -15,7 +15,7 @@ use crate::error::AppError;
 use crate::importer;
 use crate::models::{
     AppPreferences, AppStatus, Attachment, AttachmentWithUrl, CleanupReport, CreateNoteInput,
-    CreateNotebookInput, CreateTagInput, DetectedUpnoteBackup, FetchedWebPage,
+    CreateNotebookInput, CreateTagInput, DetectedUpnoteBackup, EnexImportReport, FetchedWebPage,
     GoogleOAuthConfigStatus, GoogleOAuthConnectResult, LocalizedImageResult, Note, NoteFilter,
     NoteListItem, NoteRevision, Notebook, RemoteVaultCheck, SearchHit, SyncRunSummary, SyncStatus,
     Tag, UpdateAppPreferencesInput, UpdateCheckResult, UpdateNoteInput, UpdateNotebookInput,
@@ -624,10 +624,20 @@ pub fn verify_app_lock_passcode(
 
 #[tauri::command]
 pub async fn import_upnx_backup(
-    state: State<'_, AppState>,
+    app: AppHandle,
     file_path: String,
 ) -> Result<UpnxImportReport, AppError> {
-    importer::import_upnx_backup(&state, &file_path).await
+    importer::import_upnx_backup(app, file_path).await
+}
+
+#[tauri::command]
+pub async fn import_enex_file(
+    app: AppHandle,
+    file_path: String,
+    default_notebook_id: Option<String>,
+    use_filename_as_notebook: bool,
+) -> Result<EnexImportReport, AppError> {
+    importer::import_enex_file(app, file_path, default_notebook_id, use_filename_as_notebook).await
 }
 
 #[tauri::command]

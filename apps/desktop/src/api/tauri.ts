@@ -8,6 +8,7 @@ import type {
   CreateNotebookInput,
   CreateTagInput,
   DetectedUpnoteBackup,
+  EnexImportReport,
   FetchedWebPage,
   GoogleOAuthConfigStatus,
   GoogleOAuthConnectResult,
@@ -291,6 +292,18 @@ export function verifyAppLockPasscode(passcode: string): Promise<boolean> {
 
 export function importUpnxBackup(filePath: string): Promise<UpnxImportReport> {
   return invoke('import_upnx_backup', { filePath });
+}
+
+export function importEnexFile(
+  filePath: string,
+  defaultNotebookId: string | null,
+  useFilenameAsNotebook: boolean,
+): Promise<EnexImportReport> {
+  return invoke('import_enex_file', {
+    filePath,
+    defaultNotebookId,
+    useFilenameAsNotebook,
+  });
 }
 
 export function detectUpnoteBackups(): Promise<DetectedUpnoteBackup[]> {
