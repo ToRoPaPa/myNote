@@ -30,8 +30,39 @@ jobs:
       - run: npm run test:desktop
       - run: npm run test:rust
 
-  build-desktop:
+  create-release:
     needs: test-gate
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      release_id: ${{ steps.release.outputs.release_id }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Create or reuse single draft release
+        id: release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VERSION=$(node -p "require('./apps/desktop/src-tauri/tauri.conf.json').version")
+          TAG="v${VERSION}"
+          EXISTING_ID=$(gh api "repos/${{ github.repository }}/releases?per_page=30" --jq ".[] | select(.draft == true and .tag_name == \"${TAG}\") | .id" | head -n 1)
+          if [ -n "$EXISTING_ID" ]; then
+            echo "release_id=${EXISTING_ID}" >> "$GITHUB_OUTPUT"
+          else
+            CREATED_ID=$(gh api --method POST "repos/${{ github.repository }}/releases" \
+              -f tag_name="${TAG}" \
+              -f target_commitish="${{ github.sha }}" \
+              -f name="myNote ${TAG}" \
+              -f body="myNote 跨平台桌面安裝檔（Linux / Windows / macOS）" \
+              -F draft=true \
+              -F prerelease=false \
+              --jq '.id')
+            echo "release_id=${CREATED_ID}" >> "$GITHUB_OUTPUT"
+          fi
+
+  build-desktop:
+    needs: [test-gate, create-release]
     permissions:
       contents: write
     strategy:
@@ -88,9 +119,5 @@ jobs:
           MYNOTE_GOOGLE_CLIENT_SECRET: ${{ secrets.MYNOTE_GOOGLE_CLIENT_SECRET }}
         with:
           projectPath: apps/desktop
-          tagName: v__VERSION__
-          releaseName: 'myNote v__VERSION__'
-          releaseBody: 'myNote 跨平台桌面安裝檔（Linux / Windows / macOS）'
-          releaseDraft: true
-          prerelease: false
+          releaseId: ${{ needs.create-release.outputs.release_id }}
           args: ${{ matrix.args }}
