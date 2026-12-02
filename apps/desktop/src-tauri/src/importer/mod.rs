@@ -915,6 +915,53 @@ pub fn detect_upnote_backups() -> Vec<DetectedUpnoteBackup> {
     scan_upnote_backup_roots(&default_upnote_backup_roots())
 }
 
+/// Reads an explicitly supplied text-based note import file (`.enex`, `.md`, `.html`, `.txt`)
+/// directly on the Rust side so manually pasted paths work across platforms without `@tauri-apps/plugin-fs` scope rejections.
+pub fn read_import_text_file(raw_path: &str) -> Result<String, AppError> {
+    let trimmed = raw_path.trim();
+    let unquoted = if (trimmed.starts_with('"') && trimmed.ends_with('"') && trimmed.len() >= 2)
+        || (trimmed.starts_with('\'') && trimmed.ends_with('\'') && trimmed.len() >= 2)
+    {
+        trimmed[1..trimmed.len() - 1].trim()
+    } else {
+        trimmed
+    };
+
+    if unquoted.is_empty() {
+        return Err(AppError::InvalidInput("請輸入有效的檔案路徑".into()));
+    }
+
+    let path = Path::new(unquoted);
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_default();
+
+    if !matches!(
+        ext.as_str(),
+        "enex" | "md" | "markdown" | "html" | "htm" | "txt"
+    ) {
+        return Err(AppError::InvalidInput(
+            "不支援的文字匯入格式（僅支援 .enex / .md / .html / .txt）".into(),
+        ));
+    }
+
+    if !path.is_file() {
+        return Err(AppError::NotFound(format!(
+            "找不到檔案：{}",
+            path.display()
+        )));
+    }
+
+    let bytes = fs::read(path)?;
+    let text = match String::from_utf8(bytes) {
+        Ok(s) => s,
+        Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
+    };
+    Ok(text.trim_start_matches('\u{feff}').to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1028,5 +1075,29 @@ mod tests {
         assert_eq!(detected[0].account_id, "acc123");
         assert_eq!(detected[0].size_bytes, "newer-content".len() as u64);
         assert_eq!(detected[1].filename, "1700000000000.upnx");
+    }
+
+    #[test]
+    fn read_import_text_file_handles_quotes_bom_and_extension_validation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let enex_path = tmp.path().join("BL文章 (97 則記事).enex");
+        fs::write(&enex_path, "\u{feff}<en-export><note/></en-export>").unwrap();
+
+        let quoted = format!("\"{}\"", enex_path.display());
+        let content = read_import_text_file(&quoted).unwrap();
+        assert_eq!(content, "<en-export><note/></en-export>");
+
+        let bad_ext = tmp.path().join("evil.exe");
+        fs::write(&bad_ext, b"mz").unwrap();
+        assert!(matches!(
+            read_import_text_file(&bad_ext.to_string_lossy()),
+            Err(AppError::InvalidInput(_))
+        ));
+
+        let missing = tmp.path().join("missing.enex");
+        assert!(matches!(
+            read_import_text_file(&missing.to_string_lossy()),
+            Err(AppError::NotFound(_))
+        ));
     }
 }

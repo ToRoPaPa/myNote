@@ -297,6 +297,10 @@ export function detectUpnoteBackups(): Promise<DetectedUpnoteBackup[]> {
   return invoke('detect_upnote_backups');
 }
 
+export function readImportTextFile(filePath: string): Promise<string> {
+  return invoke('read_import_text_file', { filePath });
+}
+
 export function checkForUpdate(): Promise<UpdateCheckResult> {
   return invoke('check_for_update');
 }

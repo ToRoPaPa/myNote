@@ -1,6 +1,7 @@
 import { open, save } from '@tauri-apps/plugin-dialog';
-import { readTextFile, writeTextFile } from '@tauri-apps/plugin-fs';
+import { writeTextFile } from '@tauri-apps/plugin-fs';
 import type { EditorMode, Note } from '@mynote/shared';
+import { readImportTextFile } from '@/api/tauri';
 import {
   htmlToMarkdown,
   htmlToPlainText,
@@ -143,7 +144,7 @@ export async function parseImportFilePaths(
       continue;
     }
 
-    const raw = await readTextFile(path);
+    const raw = await readImportTextFile(path);
 
     if (lower.endsWith('.enex')) {
       enexFileCount += 1;

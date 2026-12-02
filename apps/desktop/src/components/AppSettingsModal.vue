@@ -314,7 +314,7 @@ async function handleDisableLock() {
             <div class="rounded-xl border border-neutral-200 dark:border-neutral-800 p-3 space-y-2">
               <div class="flex items-center justify-between">
                 <span class="text-neutral-600 dark:text-neutral-300">
-                  目前版本：<code class="font-mono font-semibold">v{{ updaterStore.info?.currentVersion ?? '0.1.1' }}</code>
+                  目前版本：<code class="font-mono font-semibold">v{{ updaterStore.info?.currentVersion ?? '0.1.2' }}</code>
                 </span>
                 <span class="text-[11px] text-neutral-500">
                   {{ formatInstallKindLabel(updaterStore.info?.installKind) }}

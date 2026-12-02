@@ -445,6 +445,7 @@ pub fn run() {
             commands::verify_app_lock_passcode,
             commands::import_upnx_backup,
             commands::detect_upnote_backups,
+            commands::read_import_text_file,
             commands::check_for_update,
             commands::install_available_update,
             commands::open_external_url,
