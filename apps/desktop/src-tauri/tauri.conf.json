@@ -27,7 +27,7 @@
   "bundle": {
     "active": true,
     "targets": "all",
-    "category": "Office",
+    "category": "Productivity",
     "shortDescription": "Lightweight local-first E2EE note-taking app",
     "longDescription": "myNote is a lightweight, local-first, zero-knowledge end-to-end encrypted desktop note-taking application powered by Tauri v2, SQLite FTS5, and Cloudflare Workers + D1 + R2.",
     "icon": [
