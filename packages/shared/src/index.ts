@@ -316,17 +316,33 @@ export interface AttachmentUploadResponse {
   createdAt: string;
 }
 
+export type SyncProvider = 'cloudflare' | 'google_drive';
+
 export interface SyncStatus {
   configured: boolean;
   unlocked: boolean;
   syncing: boolean;
   autoSync: boolean;
   rememberUnlock: boolean;
+  provider: SyncProvider | null;
+  accountEmail: string | null;
   serverUrl: string | null;
   lastSyncAt: string | null;
   lastError: string | null;
   pendingCount: number;
   keyVersion: number;
+}
+
+export interface GoogleOAuthConfigStatus {
+  hasBuiltinClient: boolean;
+  customClientId: string | null;
+  hasCustomClientSecret: boolean;
+}
+
+export interface GoogleOAuthConnectResult {
+  email: string;
+  vaultInitialized: boolean;
+  keyVersion: number | null;
 }
 
 export interface SyncRunSummary {

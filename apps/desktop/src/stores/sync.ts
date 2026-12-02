@@ -12,6 +12,8 @@ const DEFAULT_STATUS: SyncStatus = {
   syncing: false,
   autoSync: true,
   rememberUnlock: true,
+  provider: null,
+  accountEmail: null,
   serverUrl: null,
   lastSyncAt: null,
   lastError: null,
@@ -108,6 +110,42 @@ export const useSyncStore = defineStore('sync', () => {
     }
   }
 
+  async function getGoogleOAuthConfig() {
+    return api.getGoogleOAuthConfig();
+  }
+
+  async function connectGoogleAccount(
+    customClientId?: string,
+    customClientSecret?: string,
+  ) {
+    busy.value = true;
+    try {
+      return await api.googleOAuthConnect(customClientId, customClientSecret);
+    } finally {
+      busy.value = false;
+    }
+  }
+
+  async function setupGoogleDriveVault(masterPassword: string) {
+    busy.value = true;
+    try {
+      const res = await api.setupGoogleDriveVault(masterPassword);
+      status.value = res.status;
+      return res.recoveryKey;
+    } finally {
+      busy.value = false;
+    }
+  }
+
+  async function loginGoogleDriveVault(masterPassword: string) {
+    busy.value = true;
+    try {
+      status.value = await api.loginGoogleDriveVault(masterPassword);
+    } finally {
+      busy.value = false;
+    }
+  }
+
   async function unlockVault(masterPassword: string) {
     busy.value = true;
     try {
@@ -172,6 +210,10 @@ export const useSyncStore = defineStore('sync', () => {
     checkServer,
     setupVault,
     loginVault,
+    getGoogleOAuthConfig,
+    connectGoogleAccount,
+    setupGoogleDriveVault,
+    loginGoogleDriveVault,
     unlockVault,
     lockVault,
     disconnect,

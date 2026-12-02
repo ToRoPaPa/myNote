@@ -84,6 +84,8 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           APPIMAGE_EXTRACT_AND_RUN: 1
+          MYNOTE_GOOGLE_CLIENT_ID: ${{ secrets.MYNOTE_GOOGLE_CLIENT_ID }}
+          MYNOTE_GOOGLE_CLIENT_SECRET: ${{ secrets.MYNOTE_GOOGLE_CLIENT_SECRET }}
         with:
           projectPath: apps/desktop
           tagName: v__VERSION__

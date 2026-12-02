@@ -15,17 +15,19 @@ use crate::error::AppError;
 use crate::importer;
 use crate::models::{
     AppPreferences, AppStatus, Attachment, AttachmentWithUrl, CleanupReport, CreateNoteInput,
-    CreateNotebookInput, CreateTagInput, FetchedWebPage, LocalizedImageResult, Note, NoteFilter,
+    CreateNotebookInput, CreateTagInput, DetectedUpnoteBackup, FetchedWebPage,
+    GoogleOAuthConfigStatus, GoogleOAuthConnectResult, LocalizedImageResult, Note, NoteFilter,
     NoteListItem, NoteRevision, Notebook, RemoteVaultCheck, SearchHit, SyncRunSummary, SyncStatus,
     Tag, UpdateAppPreferencesInput, UpdateNoteInput, UpdateNotebookInput, UpdateTagInput,
-    UpnxImportReport, VaultSetupResult, DetectedUpnoteBackup,
+    UpnxImportReport, VaultSetupResult,
 };
 use crate::security;
-use crate::sync::{self, VaultSession};
+use crate::sync::{self, PendingGoogleAuth, VaultSession};
 
 pub struct AppState {
     pub db: Mutex<Database>,
     pub session: Mutex<Option<VaultSession>>,
+    pub pending_google_auth: Mutex<Option<PendingGoogleAuth>>,
     pub attachments_dir: PathBuf,
     pub is_syncing: AtomicBool,
     pub is_quitting: AtomicBool,
@@ -39,6 +41,7 @@ impl AppState {
         Self {
             db: Mutex::new(db),
             session: Mutex::new(None),
+            pending_google_auth: Mutex::new(None),
             attachments_dir,
             is_syncing: AtomicBool::new(false),
             is_quitting: AtomicBool::new(false),
@@ -532,6 +535,43 @@ pub async fn download_note_attachments(
     note_id: String,
 ) -> Result<usize, AppError> {
     sync::download_note_attachments(&state, &note_id).await
+}
+
+#[tauri::command]
+pub fn get_google_oauth_config(
+    state: State<'_, AppState>,
+) -> Result<GoogleOAuthConfigStatus, AppError> {
+    sync::get_google_oauth_config(&state)
+}
+
+#[tauri::command]
+pub async fn google_oauth_connect(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    custom_client_id: Option<String>,
+    custom_client_secret: Option<String>,
+) -> Result<GoogleOAuthConnectResult, AppError> {
+    sync::google_oauth_connect(&app, &state, custom_client_id, custom_client_secret).await
+}
+
+#[tauri::command]
+pub async fn setup_google_drive_vault(
+    state: State<'_, AppState>,
+    master_password: String,
+) -> Result<VaultSetupResult, AppError> {
+    let res = sync::setup_google_drive_vault(&state, &master_password).await?;
+    state.trigger_sync_soon();
+    Ok(res)
+}
+
+#[tauri::command]
+pub async fn login_google_drive_vault(
+    state: State<'_, AppState>,
+    master_password: String,
+) -> Result<SyncStatus, AppError> {
+    let res = sync::login_google_drive_vault(&state, &master_password).await?;
+    state.trigger_sync_soon();
+    Ok(res)
 }
 
 // -----------------------------------------------------------------------------

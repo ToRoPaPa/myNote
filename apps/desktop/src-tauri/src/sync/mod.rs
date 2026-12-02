@@ -1,7 +1,8 @@
 pub mod client;
+pub mod gdrive;
 pub mod payload;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::future::Future;
 use std::io::Cursor;
@@ -12,6 +13,8 @@ use std::time::Duration;
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
+use tokio::net::TcpListener;
+use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use crate::attachments::{is_valid_sha256, read_blob, write_blob_if_missing};
@@ -27,17 +30,30 @@ use crate::db::sync_repo::{
 use crate::db::Database;
 use crate::error::AppError;
 use crate::models::{
-    Attachment, RemoteVaultCheck, SyncRunSummary, SyncStatus, VaultSetupResult,
+    Attachment, GoogleOAuthConfigStatus, GoogleOAuthConnectResult, RemoteVaultCheck,
+    SyncRunSummary, SyncStatus, VaultSetupResult,
 };
 use client::{
     normalize_base_url, RemoteSyncEnvelope, RemoteSyncPushItem, RemoteVaultLoginReq,
     RemoteVaultSetupReq, SyncHttpClient, SyncHttpError,
+};
+use gdrive::{
+    build_google_auth_url, builtin_google_oauth_credentials, generate_oauth_state,
+    generate_pkce_pair, wait_for_oauth_callback, GoogleDeltaFile, GoogleDriveClient,
+    GoogleDriveError, GoogleVaultFile,
 };
 use payload::{
     decrypt_secret_string, decrypt_sync_item, encrypt_secret_string, encrypt_sync_item,
     AttachmentMetaPayload, NotePayload, NotebookPayload, TagPayload,
 };
 
+const KEY_PROVIDER: &str = "sync.provider";
+const KEY_ACCOUNT_EMAIL: &str = "sync.account_email";
+const KEY_GOOGLE_CLIENT_ID: &str = "sync.google.client_id";
+const KEY_GOOGLE_CLIENT_SECRET: &str = "sync.google.client_secret";
+const KEY_GDRIVE_PAGE_TOKEN: &str = "sync.gdrive.page_token";
+const KEY_GDRIVE_APPLIED_FILES: &str = "sync.gdrive.applied_files";
+const KEY_DEVICE_ID: &str = "sync.device_id";
 const KEY_SERVER_URL: &str = "sync.server_url";
 const KEY_SALT_B64: &str = "sync.salt_b64";
 const KEY_KDF_M: &str = "sync.kdf_m_cost";
@@ -55,7 +71,42 @@ const KEY_REMEMBER_UNLOCK: &str = "sync.remember_unlock";
 const DEVICE_UNLOCK_FILENAME: &str = ".vault_dek";
 const MAX_PUSH_BATCH_ITEMS: usize = 15;
 const MAX_PUSH_BATCH_BYTES: usize = 750 * 1024;
+const MAX_GDRIVE_BATCH_ITEMS: usize = 50;
+const MAX_GDRIVE_BATCH_BYTES: usize = 2 * 1024 * 1024;
 const REFRESH_SECRET_AAD: &[u8] = b"mynote-refresh-token-v1";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SyncProvider {
+    Cloudflare,
+    GoogleDrive,
+}
+
+impl SyncProvider {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Cloudflare => "cloudflare",
+            Self::GoogleDrive => "google_drive",
+        }
+    }
+
+    pub fn from_str(raw: &str) -> Option<Self> {
+        match raw.trim() {
+            "cloudflare" => Some(Self::Cloudflare),
+            "google_drive" => Some(Self::GoogleDrive),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct PendingGoogleAuth {
+    pub email: String,
+    pub access_token: String,
+    pub refresh_token: String,
+    pub client_id: String,
+    pub client_secret: Option<String>,
+    pub remote_vault: Option<GoogleVaultFile>,
+}
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -120,9 +171,13 @@ fn load_device_unlock_dek(attachments_dir: &Path) -> Option<(Zeroizing<[u8; 32]>
 
 #[derive(Clone)]
 pub struct VaultSession {
+    pub provider: SyncProvider,
     pub dek: Zeroizing<[u8; 32]>,
     pub key_version: i64,
     pub server_url: String,
+    pub account_email: Option<String>,
+    pub google_client_id: Option<String>,
+    pub google_client_secret: Option<String>,
     pub access_token: Option<String>,
     pub refresh_token: Option<String>,
 }
@@ -143,25 +198,54 @@ struct PushedTracker {
     local_version: i64,
 }
 
-pub fn read_sync_status(state: &AppState) -> Result<SyncStatus, AppError> {
-    let session = state
-        .session
-        .lock()
-        .map_err(|_| AppError::Internal("Session mutex poisoned".into()))?
-        .clone();
-    let db = state
-        .db
-        .lock()
-        .map_err(|_| AppError::Internal("Database mutex poisoned".into()))?;
+fn resolve_configured_provider(db: &Database) -> Result<Option<SyncProvider>, AppError> {
+    if let Some(raw) = db.get_sync_state(KEY_PROVIDER)? {
+        if let Some(p) = SyncProvider::from_str(&raw) {
+            return Ok(Some(p));
+        }
+    }
+    if db.get_sync_state(KEY_SERVER_URL)?.is_some() {
+        return Ok(Some(SyncProvider::Cloudflare));
+    }
+    Ok(None)
+}
 
+fn resolve_google_oauth_credentials(
+    db: &Database,
+) -> Result<(Option<String>, Option<String>), AppError> {
+    let custom_id = db
+        .get_sync_state(KEY_GOOGLE_CLIENT_ID)?
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    if let Some(cid) = custom_id {
+        let custom_sec = db
+            .get_sync_state(KEY_GOOGLE_CLIENT_SECRET)?
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        return Ok((Some(cid), custom_sec));
+    }
+    let (builtin_id, builtin_sec) = builtin_google_oauth_credentials();
+    Ok((
+        builtin_id.map(str::to_string),
+        builtin_sec.map(str::to_string),
+    ))
+}
+
+fn read_sync_status_from_db(
+    db: &Database,
+    unlocked: bool,
+    syncing: bool,
+) -> Result<SyncStatus, AppError> {
+    let provider = resolve_configured_provider(db)?;
     let server_url = db.get_sync_state(KEY_SERVER_URL)?;
+    let account_email = db.get_sync_state(KEY_ACCOUNT_EMAIL)?;
     let last_sync_at = db.get_sync_state(KEY_LAST_SYNC_AT)?;
     let last_error = db.get_sync_state(KEY_LAST_ERROR)?;
     let auto_sync = db
         .get_sync_state(KEY_AUTO_SYNC)?
         .map(|v| v != "false")
         .unwrap_or(true);
-    let remember_unlock = is_remember_unlock_enabled(&db)?;
+    let remember_unlock = is_remember_unlock_enabled(db)?;
     let key_version = db
         .get_sync_state(KEY_VERSION)?
         .and_then(|v| v.parse::<i64>().ok())
@@ -169,17 +253,32 @@ pub fn read_sync_status(state: &AppState) -> Result<SyncStatus, AppError> {
     let pending_count = db.count_dirty_items()?;
 
     Ok(SyncStatus {
-        configured: server_url.is_some(),
-        unlocked: session.is_some(),
-        syncing: state.is_syncing.load(Ordering::SeqCst),
+        configured: provider.is_some(),
+        unlocked,
+        syncing,
         auto_sync,
         remember_unlock,
+        provider: provider.map(|p| p.as_str().to_string()),
+        account_email,
         server_url,
         last_sync_at,
         last_error,
         pending_count,
         key_version,
     })
+}
+
+pub fn read_sync_status(state: &AppState) -> Result<SyncStatus, AppError> {
+    let unlocked = state
+        .session
+        .lock()
+        .map_err(|_| AppError::Internal("Session mutex poisoned".into()))?
+        .is_some();
+    let db = state
+        .db
+        .lock()
+        .map_err(|_| AppError::Internal("Database mutex poisoned".into()))?;
+    read_sync_status_from_db(&db, unlocked, state.is_syncing.load(Ordering::SeqCst))
 }
 
 pub async fn check_remote_vault(server_url: &str) -> Result<RemoteVaultCheck, AppError> {
@@ -195,7 +294,9 @@ pub async fn check_remote_vault(server_url: &str) -> Result<RemoteVaultCheck, Ap
 #[allow(clippy::too_many_arguments)]
 fn persist_vault_config(
     db: &mut Database,
-    server_url: &str,
+    provider: SyncProvider,
+    server_url: Option<&str>,
+    account_email: Option<&str>,
     salt_b64: &str,
     kdf: &KdfParams,
     wrapped_dek: &WrappedKey,
@@ -207,7 +308,15 @@ fn persist_vault_config(
         .map_err(|e| AppError::Internal(format!("Serialize wrapped DEK failed: {e}")))?;
     let enc_refresh = encrypt_secret_string(dek, REFRESH_SECRET_AAD, refresh_token)?;
 
-    db.set_sync_state(KEY_SERVER_URL, server_url)?;
+    db.set_sync_state(KEY_PROVIDER, provider.as_str())?;
+    match server_url.filter(|s| !s.trim().is_empty()) {
+        Some(url) => db.set_sync_state(KEY_SERVER_URL, url)?,
+        None => db.delete_sync_state(KEY_SERVER_URL)?,
+    }
+    match account_email.filter(|s| !s.trim().is_empty()) {
+        Some(email) => db.set_sync_state(KEY_ACCOUNT_EMAIL, email)?,
+        None => db.delete_sync_state(KEY_ACCOUNT_EMAIL)?,
+    }
     db.set_sync_state(KEY_SALT_B64, salt_b64)?;
     db.set_sync_state(KEY_KDF_M, &kdf.m_cost_kib.to_string())?;
     db.set_sync_state(KEY_KDF_T, &kdf.t_cost.to_string())?;
@@ -265,9 +374,13 @@ pub async fn setup_cloud_vault(
             .lock()
             .map_err(|_| AppError::Internal("Database mutex poisoned".into()))?;
         db.reset_local_sync_metadata()?;
+        db.delete_sync_state(KEY_GDRIVE_PAGE_TOKEN)?;
+        db.delete_sync_state(KEY_GDRIVE_APPLIED_FILES)?;
         persist_vault_config(
             &mut db,
-            &base_url,
+            SyncProvider::Cloudflare,
+            Some(&base_url),
+            None,
             &auth_res.salt_b64,
             &auth_res.kdf_params,
             &auth_res.wrapped_dek,
@@ -282,15 +395,23 @@ pub async fn setup_cloud_vault(
         let _ = save_device_unlock_dek(&state.attachments_dir, &dek, auth_res.key_version);
     }
 
+    if let Ok(mut pending) = state.pending_google_auth.lock() {
+        *pending = None;
+    }
+
     {
         let mut guard = state
             .session
             .lock()
             .map_err(|_| AppError::Internal("Session mutex poisoned".into()))?;
         *guard = Some(VaultSession {
+            provider: SyncProvider::Cloudflare,
             dek,
             key_version: auth_res.key_version,
             server_url: base_url,
+            account_email: None,
+            google_client_id: None,
+            google_client_secret: None,
             access_token: Some(auth_res.access_token),
             refresh_token: Some(auth_res.refresh_token),
         });
@@ -355,13 +476,20 @@ pub async fn login_cloud_vault(
             .db
             .lock()
             .map_err(|_| AppError::Internal("Database mutex poisoned".into()))?;
+        let prev_provider = resolve_configured_provider(&db)?;
         let prev_server = db.get_sync_state(KEY_SERVER_URL)?;
-        if prev_server.as_deref() != Some(base_url.as_str()) {
+        if prev_provider != Some(SyncProvider::Cloudflare)
+            || prev_server.as_deref() != Some(base_url.as_str())
+        {
             db.reset_local_sync_metadata()?;
         }
+        db.delete_sync_state(KEY_GDRIVE_PAGE_TOKEN)?;
+        db.delete_sync_state(KEY_GDRIVE_APPLIED_FILES)?;
         persist_vault_config(
             &mut db,
-            &base_url,
+            SyncProvider::Cloudflare,
+            Some(&base_url),
+            None,
             &auth_res.salt_b64,
             &auth_res.kdf_params,
             &auth_res.wrapped_dek,
@@ -376,17 +504,388 @@ pub async fn login_cloud_vault(
         let _ = save_device_unlock_dek(&state.attachments_dir, &dek, auth_res.key_version);
     }
 
+    if let Ok(mut pending) = state.pending_google_auth.lock() {
+        *pending = None;
+    }
+
     {
         let mut guard = state
             .session
             .lock()
             .map_err(|_| AppError::Internal("Session mutex poisoned".into()))?;
         *guard = Some(VaultSession {
+            provider: SyncProvider::Cloudflare,
             dek,
             key_version: auth_res.key_version,
             server_url: base_url,
+            account_email: None,
+            google_client_id: None,
+            google_client_secret: None,
             access_token: Some(auth_res.access_token),
             refresh_token: Some(auth_res.refresh_token),
+        });
+    }
+
+    read_sync_status(state)
+}
+
+pub fn get_google_oauth_config(state: &AppState) -> Result<GoogleOAuthConfigStatus, AppError> {
+    let db = state
+        .db
+        .lock()
+        .map_err(|_| AppError::Internal("Database mutex poisoned".into()))?;
+    let (builtin_id, _) = builtin_google_oauth_credentials();
+    let custom_client_id = db
+        .get_sync_state(KEY_GOOGLE_CLIENT_ID)?
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let has_custom_client_secret = db
+        .get_sync_state(KEY_GOOGLE_CLIENT_SECRET)?
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false);
+
+    Ok(GoogleOAuthConfigStatus {
+        has_builtin_client: builtin_id.is_some(),
+        custom_client_id,
+        has_custom_client_secret,
+    })
+}
+
+pub async fn google_oauth_connect(
+    app: &tauri::AppHandle,
+    state: &AppState,
+    custom_client_id: Option<String>,
+    custom_client_secret: Option<String>,
+) -> Result<GoogleOAuthConnectResult, AppError> {
+    let (client_id, client_secret) = {
+        let mut db = state
+            .db
+            .lock()
+            .map_err(|_| AppError::Internal("Database mutex poisoned".into()))?;
+
+        if let Some(ref raw_id) = custom_client_id {
+            let trimmed_id = raw_id.trim();
+            if trimmed_id.is_empty() {
+                db.delete_sync_state(KEY_GOOGLE_CLIENT_ID)?;
+                db.delete_sync_state(KEY_GOOGLE_CLIENT_SECRET)?;
+            } else {
+                db.set_sync_state(KEY_GOOGLE_CLIENT_ID, trimmed_id)?;
+                if let Some(ref raw_sec) = custom_client_secret {
+                    let trimmed_sec = raw_sec.trim();
+                    if !trimmed_sec.is_empty() {
+                        db.set_sync_state(KEY_GOOGLE_CLIENT_SECRET, trimmed_sec)?;
+                    }
+                }
+            }
+        }
+
+        let (cid_opt, csec_opt) = resolve_google_oauth_credentials(&db)?;
+        let cid = cid_opt.ok_or_else(|| {
+            AppError::InvalidInput(
+                "尚未設定 Google OAuth Client ID，請於下方「進階設定」貼上桌面應用程式 Client ID（與 Secret）"
+                    .into(),
+            )
+        })?;
+        (cid, csec_opt)
+    };
+
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .map_err(|e| AppError::Internal(format!("無法綁定本機 OAuth 回呼埠號: {e}")))?;
+    let port = listener
+        .local_addr()
+        .map_err(|e| AppError::Internal(format!("取得本機回呼埠號失敗: {e}")))?
+        .port();
+    let redirect_uri = format!("http://127.0.0.1:{port}/callback");
+
+    let (verifier, challenge) = generate_pkce_pair();
+    let oauth_state = generate_oauth_state();
+    let auth_url = build_google_auth_url(&client_id, &redirect_uri, &challenge, &oauth_state)?;
+
+    #[allow(deprecated)]
+    {
+        use tauri_plugin_shell::ShellExt;
+        app.shell()
+            .open(&auth_url, None)
+            .map_err(|e| AppError::Internal(format!("無法開啟系統瀏覽器進行 Google 登入: {e}")))?;
+    }
+
+    let code = wait_for_oauth_callback(listener, &oauth_state, Duration::from_secs(180)).await?;
+    let gclient = GoogleDriveClient::new()?;
+    let tokens = gclient
+        .exchange_auth_code(
+            &client_id,
+            client_secret.as_deref(),
+            &code,
+            &verifier,
+            &redirect_uri,
+        )
+        .await?;
+
+    let refresh_token = tokens.refresh_token.ok_or_else(|| {
+        AppError::InvalidInput(
+            "Google 未回傳 Refresh Token，請先至 Google 帳號權限撤銷存取權後再重新登入".into(),
+        )
+    })?;
+
+    let email = gclient
+        .fetch_user_email(&tokens.access_token)
+        .await
+        .unwrap_or_else(|| "Google 帳號".to_string());
+
+    let vault_ref = gclient
+        .find_file_by_name(&tokens.access_token, "vault.json")
+        .await
+        .map_err(|e| match e {
+            GoogleDriveError::Unauthorized(m) => AppError::InvalidInput(m),
+            GoogleDriveError::PageTokenExpired => {
+                AppError::Internal("Google Drive 頁面游標意外過期".into())
+            }
+            GoogleDriveError::Other(err) => err,
+        })?;
+
+    let remote_vault = match vault_ref {
+        Some(file_ref) => {
+            let raw = gclient
+                .download_file_bytes(&tokens.access_token, &file_ref.id)
+                .await
+                .map_err(|e| match e {
+                    GoogleDriveError::Unauthorized(m) => AppError::InvalidInput(m),
+                    GoogleDriveError::PageTokenExpired => {
+                        AppError::Internal("Google Drive 頁面游標意外過期".into())
+                    }
+                    GoogleDriveError::Other(err) => err,
+                })?;
+            let parsed: GoogleVaultFile = serde_json::from_slice(&raw)
+                .map_err(|e| AppError::Crypto(format!("Google Drive vault.json 格式錯誤: {e}")))?;
+            Some(parsed)
+        }
+        None => None,
+    };
+
+    let vault_initialized = remote_vault.is_some();
+    let key_version = remote_vault.as_ref().map(|v| v.key_version);
+
+    {
+        let mut guard = state
+            .pending_google_auth
+            .lock()
+            .map_err(|_| AppError::Internal("Pending Google auth mutex poisoned".into()))?;
+        *guard = Some(PendingGoogleAuth {
+            email: email.clone(),
+            access_token: tokens.access_token,
+            refresh_token,
+            client_id,
+            client_secret,
+            remote_vault,
+        });
+    }
+
+    Ok(GoogleOAuthConnectResult {
+        email,
+        vault_initialized,
+        key_version,
+    })
+}
+
+pub async fn setup_google_drive_vault(
+    state: &AppState,
+    master_password: &str,
+) -> Result<VaultSetupResult, AppError> {
+    if master_password.chars().count() < 8 {
+        return Err(AppError::InvalidInput("主密碼長度至少需 8 個字元".into()));
+    }
+
+    let pending = state
+        .pending_google_auth
+        .lock()
+        .map_err(|_| AppError::Internal("Pending Google auth mutex poisoned".into()))?
+        .clone()
+        .ok_or_else(|| AppError::InvalidInput("請先點擊「使用 Google 帳號登入」完成授權".into()))?;
+
+    if pending.remote_vault.is_some() {
+        return Err(AppError::InvalidInput(
+            "此 Google 帳號的雲端硬碟已存在加密保險庫，請直接輸入主密碼解鎖登入".into(),
+        ));
+    }
+
+    let salt = generate_salt();
+    let salt_b64 = B64.encode(salt);
+    let kdf = KdfParams::default();
+    let derived = derive_master_keys(master_password, &salt, &kdf)?;
+    let dek = generate_dek();
+    let wrapped_dek = wrap_dek(&dek, &derived.kek)?;
+    let (recovery_key, rk_bytes) = generate_recovery_key();
+    let recovery_wrapped = wrap_dek_with_recovery(&dek, &rk_bytes)?;
+    let key_version = 1_i64;
+
+    let vault_file = GoogleVaultFile {
+        format_version: 1,
+        salt_b64: salt_b64.clone(),
+        kdf_params: kdf.clone(),
+        wrapped_dek: wrapped_dek.clone(),
+        recovery_wrapped_dek: Some(recovery_wrapped),
+        key_version,
+        created_at: Utc::now().to_rfc3339(),
+    };
+    let vault_json = serde_json::to_vec(&vault_file)
+        .map_err(|e| AppError::Internal(format!("序列化 Google vault.json 失敗: {e}")))?;
+
+    let gclient = GoogleDriveClient::new()?;
+    gclient
+        .upload_app_data_file(
+            &pending.access_token,
+            "vault.json",
+            "application/json",
+            &vault_json,
+        )
+        .await
+        .map_err(|e| match e {
+            GoogleDriveError::Unauthorized(m) => AppError::InvalidInput(m),
+            GoogleDriveError::PageTokenExpired => {
+                AppError::Internal("Google Drive 游標意外過期".into())
+            }
+            GoogleDriveError::Other(err) => err,
+        })?;
+
+    let remember = {
+        let mut db = state
+            .db
+            .lock()
+            .map_err(|_| AppError::Internal("Database mutex poisoned".into()))?;
+        db.reset_local_sync_metadata()?;
+        db.delete_sync_state(KEY_GDRIVE_PAGE_TOKEN)?;
+        db.delete_sync_state(KEY_GDRIVE_APPLIED_FILES)?;
+        persist_vault_config(
+            &mut db,
+            SyncProvider::GoogleDrive,
+            None,
+            Some(&pending.email),
+            &salt_b64,
+            &kdf,
+            &wrapped_dek,
+            key_version,
+            &dek,
+            &pending.refresh_token,
+        )?;
+        is_remember_unlock_enabled(&db)?
+    };
+
+    if remember {
+        let _ = save_device_unlock_dek(&state.attachments_dir, &dek, key_version);
+    }
+
+    if let Ok(mut guard) = state.pending_google_auth.lock() {
+        *guard = None;
+    }
+
+    {
+        let mut guard = state
+            .session
+            .lock()
+            .map_err(|_| AppError::Internal("Session mutex poisoned".into()))?;
+        *guard = Some(VaultSession {
+            provider: SyncProvider::GoogleDrive,
+            dek,
+            key_version,
+            server_url: String::new(),
+            account_email: Some(pending.email),
+            google_client_id: Some(pending.client_id),
+            google_client_secret: pending.client_secret,
+            access_token: Some(pending.access_token),
+            refresh_token: Some(pending.refresh_token),
+        });
+    }
+
+    let status = read_sync_status(state)?;
+    Ok(VaultSetupResult {
+        recovery_key,
+        status,
+    })
+}
+
+pub async fn login_google_drive_vault(
+    state: &AppState,
+    master_password: &str,
+) -> Result<SyncStatus, AppError> {
+    if master_password.is_empty() {
+        return Err(AppError::InvalidInput("請輸入主密碼".into()));
+    }
+
+    let pending = state
+        .pending_google_auth
+        .lock()
+        .map_err(|_| AppError::Internal("Pending Google auth mutex poisoned".into()))?
+        .clone()
+        .ok_or_else(|| AppError::InvalidInput("請先點擊「使用 Google 帳號登入」完成授權".into()))?;
+
+    let vault = pending.remote_vault.ok_or_else(|| {
+        AppError::InvalidInput("此 Google 帳號尚未建立保險庫，請設定新主密碼初始化".into())
+    })?;
+
+    let salt_vec = B64
+        .decode(&vault.salt_b64)
+        .map_err(|_| AppError::Crypto("Google Drive Salt 格式錯誤".into()))?;
+    let salt: [u8; 16] = salt_vec
+        .try_into()
+        .map_err(|_| AppError::Crypto("Google Drive Salt 長度無效".into()))?;
+
+    let derived = derive_master_keys(master_password, &salt, &vault.kdf_params)?;
+    let dek = unwrap_dek(&vault.wrapped_dek, &derived.kek)
+        .map_err(|_| AppError::InvalidInput("主密碼錯誤，無法解鎖 Google Drive 保險庫".into()))?;
+
+    let remember = {
+        let mut db = state
+            .db
+            .lock()
+            .map_err(|_| AppError::Internal("Database mutex poisoned".into()))?;
+        let prev_provider = resolve_configured_provider(&db)?;
+        let prev_email = db.get_sync_state(KEY_ACCOUNT_EMAIL)?;
+        if prev_provider != Some(SyncProvider::GoogleDrive)
+            || prev_email.as_deref() != Some(pending.email.as_str())
+        {
+            db.reset_local_sync_metadata()?;
+            db.delete_sync_state(KEY_GDRIVE_PAGE_TOKEN)?;
+            db.delete_sync_state(KEY_GDRIVE_APPLIED_FILES)?;
+        }
+        persist_vault_config(
+            &mut db,
+            SyncProvider::GoogleDrive,
+            None,
+            Some(&pending.email),
+            &vault.salt_b64,
+            &vault.kdf_params,
+            &vault.wrapped_dek,
+            vault.key_version,
+            &dek,
+            &pending.refresh_token,
+        )?;
+        is_remember_unlock_enabled(&db)?
+    };
+
+    if remember {
+        let _ = save_device_unlock_dek(&state.attachments_dir, &dek, vault.key_version);
+    }
+
+    if let Ok(mut guard) = state.pending_google_auth.lock() {
+        *guard = None;
+    }
+
+    {
+        let mut guard = state
+            .session
+            .lock()
+            .map_err(|_| AppError::Internal("Session mutex poisoned".into()))?;
+        *guard = Some(VaultSession {
+            provider: SyncProvider::GoogleDrive,
+            dek,
+            key_version: vault.key_version,
+            server_url: String::new(),
+            account_email: Some(pending.email),
+            google_client_id: Some(pending.client_id),
+            google_client_secret: pending.client_secret,
+            access_token: Some(pending.access_token),
+            refresh_token: Some(pending.refresh_token),
         });
     }
 
@@ -398,14 +897,32 @@ pub fn unlock_local_vault(state: &AppState, master_password: &str) -> Result<Syn
         return Err(AppError::InvalidInput("請輸入主密碼".into()));
     }
 
-    let (server_url, salt_b64, kdf, wrapped_json, key_version, enc_refresh, remember) = {
+    let (
+        provider,
+        server_url,
+        account_email,
+        google_client_id,
+        google_client_secret,
+        salt_b64,
+        kdf,
+        wrapped_json,
+        key_version,
+        enc_refresh,
+        remember,
+    ) = {
         let db = state
             .db
             .lock()
             .map_err(|_| AppError::Internal("Database mutex poisoned".into()))?;
-        let server_url = db
-            .get_sync_state(KEY_SERVER_URL)?
-            .ok_or_else(|| AppError::InvalidInput("尚未設定雲端同步伺服器".into()))?;
+        let provider = resolve_configured_provider(&db)?
+            .ok_or_else(|| AppError::InvalidInput("尚未設定雲端同步（Google Drive 或 Cloudflare）".into()))?;
+        let server_url = db.get_sync_state(KEY_SERVER_URL)?.unwrap_or_default();
+        let account_email = db.get_sync_state(KEY_ACCOUNT_EMAIL)?;
+        let (google_client_id, google_client_secret) = if provider == SyncProvider::GoogleDrive {
+            resolve_google_oauth_credentials(&db)?
+        } else {
+            (None, None)
+        };
         let salt_b64 = db
             .get_sync_state(KEY_SALT_B64)?
             .ok_or_else(|| AppError::Internal("缺少本機 Salt 設定".into()))?;
@@ -431,7 +948,11 @@ pub fn unlock_local_vault(state: &AppState, master_password: &str) -> Result<Syn
         let enc_refresh = db.get_sync_state(KEY_REFRESH_ENC)?;
         let remember = is_remember_unlock_enabled(&db)?;
         (
+            provider,
             server_url,
+            account_email,
+            google_client_id,
+            google_client_secret,
             salt_b64,
             KdfParams {
                 m_cost_kib,
@@ -472,9 +993,13 @@ pub fn unlock_local_vault(state: &AppState, master_password: &str) -> Result<Syn
             .lock()
             .map_err(|_| AppError::Internal("Session mutex poisoned".into()))?;
         *guard = Some(VaultSession {
+            provider,
             dek,
             key_version,
             server_url,
+            account_email,
+            google_client_id,
+            google_client_secret,
             access_token: None,
             refresh_token,
         });
@@ -497,6 +1022,9 @@ pub fn lock_vault(state: &AppState) -> Result<SyncStatus, AppError> {
 
 pub async fn disconnect_cloud_sync(state: &AppState) -> Result<SyncStatus, AppError> {
     clear_device_unlock_dek(&state.attachments_dir);
+    if let Ok(mut pending) = state.pending_google_auth.lock() {
+        *pending = None;
+    }
     let session = {
         let mut guard = state
             .session
@@ -506,9 +1034,20 @@ pub async fn disconnect_cloud_sync(state: &AppState) -> Result<SyncStatus, AppEr
     };
 
     if let Some(sess) = session {
-        if let Some(ref rt) = sess.refresh_token {
-            if let Ok(client) = SyncHttpClient::new() {
-                client.logout_vault(&sess.server_url, rt).await;
+        match sess.provider {
+            SyncProvider::Cloudflare => {
+                if let Some(ref rt) = sess.refresh_token {
+                    if let Ok(client) = SyncHttpClient::new() {
+                        client.logout_vault(&sess.server_url, rt).await;
+                    }
+                }
+            }
+            SyncProvider::GoogleDrive => {
+                if let Ok(gclient) = GoogleDriveClient::new() {
+                    if let Some(ref tok) = sess.refresh_token.or(sess.access_token) {
+                        gclient.revoke_token(tok).await;
+                    }
+                }
             }
         }
     }
@@ -519,6 +1058,10 @@ pub async fn disconnect_cloud_sync(state: &AppState) -> Result<SyncStatus, AppEr
             .lock()
             .map_err(|_| AppError::Internal("Database mutex poisoned".into()))?;
         for k in [
+            KEY_PROVIDER,
+            KEY_ACCOUNT_EMAIL,
+            KEY_GDRIVE_PAGE_TOKEN,
+            KEY_GDRIVE_APPLIED_FILES,
             KEY_SERVER_URL,
             KEY_SALT_B64,
             KEY_KDF_M,
@@ -581,13 +1124,31 @@ pub fn set_remember_unlock(state: &AppState, enabled: bool) -> Result<SyncStatus
 
 /// Restores an unlocked `VaultSession` at startup if the user enabled device unlock persistence.
 pub fn try_auto_unlock_from_device(state: &AppState) -> bool {
-    let Ok((server_url, enc_refresh, key_version, auto_sync, remember)) = (|| {
+    let Ok((
+        provider,
+        server_url,
+        account_email,
+        google_client_id,
+        google_client_secret,
+        enc_refresh,
+        key_version,
+        auto_sync,
+        remember,
+    )) = (|| {
         let db = state
             .db
             .lock()
             .map_err(|_| AppError::Internal("Database mutex poisoned".into()))?;
         let remember = is_remember_unlock_enabled(&db)?;
-        let server_url = db.get_sync_state(KEY_SERVER_URL)?;
+        let provider = resolve_configured_provider(&db)?;
+        let server_url = db.get_sync_state(KEY_SERVER_URL)?.unwrap_or_default();
+        let account_email = db.get_sync_state(KEY_ACCOUNT_EMAIL)?;
+        let (google_client_id, google_client_secret) =
+            if provider == Some(SyncProvider::GoogleDrive) {
+                resolve_google_oauth_credentials(&db)?
+            } else {
+                (None, None)
+            };
         let enc_refresh = db.get_sync_state(KEY_REFRESH_ENC)?;
         let key_version = db
             .get_sync_state(KEY_VERSION)?
@@ -597,12 +1158,22 @@ pub fn try_auto_unlock_from_device(state: &AppState) -> bool {
             .get_sync_state(KEY_AUTO_SYNC)?
             .map(|v| v != "false")
             .unwrap_or(true);
-        Ok::<_, AppError>((server_url, enc_refresh, key_version, auto_sync, remember))
+        Ok::<_, AppError>((
+            provider,
+            server_url,
+            account_email,
+            google_client_id,
+            google_client_secret,
+            enc_refresh,
+            key_version,
+            auto_sync,
+            remember,
+        ))
     })() else {
         return false;
     };
 
-    let (Some(server_url), true) = (server_url, remember) else {
+    let (Some(provider), true) = (provider, remember) else {
         return false;
     };
 
@@ -616,9 +1187,13 @@ pub fn try_auto_unlock_from_device(state: &AppState) -> bool {
 
     if let Ok(mut guard) = state.session.lock() {
         *guard = Some(VaultSession {
+            provider,
             dek,
             key_version: effective_kv,
             server_url,
+            account_email,
+            google_client_id,
+            google_client_secret,
             access_token: None,
             refresh_token,
         });
@@ -813,9 +1388,9 @@ pub async fn download_note_attachments(
     state: &AppState,
     note_id: &str,
 ) -> Result<usize, AppError> {
-    if current_session(state).is_err() {
+    let Ok(sess) = current_session(state) else {
         return Ok(0);
-    }
+    };
     let remote_atts = {
         let db = state
             .db
@@ -826,14 +1401,29 @@ pub async fn download_note_attachments(
     if remote_atts.is_empty() {
         return Ok(0);
     }
-    let client = SyncHttpClient::new()?;
     let mut count = 0usize;
-    for att in remote_atts {
-        if download_and_store_attachment(state, &client, &att)
-            .await
-            .is_ok()
-        {
-            count += 1;
+    match sess.provider {
+        SyncProvider::Cloudflare => {
+            let client = SyncHttpClient::new()?;
+            for att in remote_atts {
+                if download_and_store_attachment(state, &client, &att)
+                    .await
+                    .is_ok()
+                {
+                    count += 1;
+                }
+            }
+        }
+        SyncProvider::GoogleDrive => {
+            let gclient = GoogleDriveClient::new()?;
+            for att in remote_atts {
+                if download_and_store_gdrive_attachment(state, &gclient, &att)
+                    .await
+                    .is_ok()
+                {
+                    count += 1;
+                }
+            }
         }
     }
     Ok(count)
@@ -1169,8 +1759,433 @@ fn is_transient_push_error(err: &AppError) -> bool {
     .any(|needle| msg.contains(needle))
 }
 
+async fn refresh_google_session_token(
+    state: &AppState,
+    client: &GoogleDriveClient,
+    sess: &VaultSession,
+) -> Result<String, AppError> {
+    let rt = sess
+        .refresh_token
+        .as_deref()
+        .ok_or_else(|| AppError::InvalidInput("Google 登入工作階段已失效，請重新授權登入".into()))?;
+    let client_id = sess
+        .google_client_id
+        .as_deref()
+        .ok_or_else(|| AppError::InvalidInput("缺少 Google OAuth Client ID，請重新登入設定".into()))?;
+
+    let refreshed = client
+        .refresh_access_token(client_id, sess.google_client_secret.as_deref(), rt)
+        .await
+        .map_err(|e| match e {
+            GoogleDriveError::Unauthorized(msg) => AppError::InvalidInput(msg),
+            GoogleDriveError::PageTokenExpired => {
+                AppError::Internal("Google Drive 游標意外過期".into())
+            }
+            GoogleDriveError::Other(err) => err,
+        })?;
+
+    if let Some(ref new_rt) = refreshed.refresh_token {
+        let enc_refresh = encrypt_secret_string(&sess.dek, REFRESH_SECRET_AAD, new_rt)?;
+        let mut db = state
+            .db
+            .lock()
+            .map_err(|_| AppError::Internal("Database mutex poisoned".into()))?;
+        db.set_sync_state(KEY_REFRESH_ENC, &enc_refresh)?;
+    }
+
+    {
+        let mut guard = state
+            .session
+            .lock()
+            .map_err(|_| AppError::Internal("Session mutex poisoned".into()))?;
+        if let Some(ref mut current) = *guard {
+            current.access_token = Some(refreshed.access_token.clone());
+            if let Some(new_rt) = refreshed.refresh_token {
+                current.refresh_token = Some(new_rt);
+            }
+        }
+    }
+
+    Ok(refreshed.access_token)
+}
+
+async fn with_google_auth<'a, T, F, Fut>(
+    state: &'a AppState,
+    client: &'a GoogleDriveClient,
+    op: F,
+) -> Result<T, GoogleDriveError>
+where
+    F: Fn(&'a GoogleDriveClient, String) -> Fut,
+    Fut: Future<Output = Result<T, GoogleDriveError>>,
+{
+    let sess = current_session(state).map_err(GoogleDriveError::Other)?;
+    let token = match sess.access_token {
+        Some(ref t) => t.clone(),
+        None => refresh_google_session_token(state, client, &sess)
+            .await
+            .map_err(GoogleDriveError::Other)?,
+    };
+
+    match op(client, token).await {
+        Ok(v) => Ok(v),
+        Err(GoogleDriveError::Unauthorized(_)) => {
+            let fresh_token = refresh_google_session_token(state, client, &sess)
+                .await
+                .map_err(GoogleDriveError::Other)?;
+            op(client, fresh_token).await
+        }
+        Err(other) => Err(other),
+    }
+}
+
+fn map_gdrive_err(err: GoogleDriveError) -> AppError {
+    match err {
+        GoogleDriveError::Unauthorized(msg) => AppError::InvalidInput(msg),
+        GoogleDriveError::PageTokenExpired => {
+            AppError::Internal("Google Drive 變更游標已過期".into())
+        }
+        GoogleDriveError::Other(e) => e,
+    }
+}
+
+fn load_applied_gdrive_files(db: &Database) -> Result<HashSet<String>, AppError> {
+    let Some(raw) = db.get_sync_state(KEY_GDRIVE_APPLIED_FILES)? else {
+        return Ok(HashSet::new());
+    };
+    let list: Vec<String> = serde_json::from_str(&raw).unwrap_or_default();
+    Ok(list.into_iter().collect())
+}
+
+fn save_applied_gdrive_files(
+    db: &mut Database,
+    files: &HashSet<String>,
+) -> Result<(), AppError> {
+    let mut vec: Vec<&String> = files.iter().collect();
+    vec.sort();
+    let json = serde_json::to_string(&vec)
+        .map_err(|e| AppError::Internal(format!("Serialize applied files failed: {e}")))?;
+    db.set_sync_state(KEY_GDRIVE_APPLIED_FILES, &json)?;
+    Ok(())
+}
+
+fn get_or_create_device_id(db: &mut Database) -> Result<String, AppError> {
+    if let Some(existing) = db
+        .get_sync_state(KEY_DEVICE_ID)?
+        .filter(|s| !s.trim().is_empty())
+    {
+        return Ok(existing);
+    }
+    let id = Uuid::now_v7().simple().to_string();
+    db.set_sync_state(KEY_DEVICE_ID, &id)?;
+    Ok(id)
+}
+
+async fn upload_pending_gdrive_attachments(
+    state: &AppState,
+    client: &GoogleDriveClient,
+) -> Result<usize, AppError> {
+    let pending = {
+        let db = state
+            .db
+            .lock()
+            .map_err(|_| AppError::Internal("Database mutex poisoned".into()))?;
+        db.list_pending_upload_attachments()?
+    };
+
+    let mut uploaded = 0usize;
+    for att in pending {
+        let filename = format!("att_{}.mn01", att.id);
+        let fname_find = filename.clone();
+        let existing = with_google_auth(state, client, |c, tok| {
+            let name = fname_find.clone();
+            async move { c.find_file_by_name(&tok, &name).await }
+        })
+        .await
+        .map_err(map_gdrive_err)?;
+
+        if existing.is_none() {
+            let plaintext = read_blob(&state.attachments_dir, &att.sha256)?;
+            let file_key = decode_attachment_key(&att.enc_key_b64)?;
+            let mut encrypted = Vec::new();
+            encrypt_stream(&mut Cursor::new(&plaintext), &mut encrypted, &file_key)?;
+
+            with_google_auth(state, client, |c, tok| {
+                let name = filename.clone();
+                let payload = encrypted.clone();
+                async move {
+                    c.upload_app_data_file(&tok, &name, "application/octet-stream", &payload)
+                        .await
+                }
+            })
+            .await
+            .map_err(map_gdrive_err)?;
+        }
+
+        let mut db = state
+            .db
+            .lock()
+            .map_err(|_| AppError::Internal("Database mutex poisoned".into()))?;
+        db.mark_attachment_sync_status(&att.id, "uploaded", None)?;
+        uploaded += 1;
+    }
+    Ok(uploaded)
+}
+
+async fn download_and_store_gdrive_attachment(
+    state: &AppState,
+    client: &GoogleDriveClient,
+    att: &Attachment,
+) -> Result<(), AppError> {
+    let filename = format!("att_{}.mn01", att.id);
+    let file_ref = with_google_auth(state, client, |c, tok| {
+        let name = filename.clone();
+        async move { c.find_file_by_name(&tok, &name).await }
+    })
+    .await
+    .map_err(map_gdrive_err)?
+    .ok_or_else(|| AppError::NotFound(format!("Google Drive 找不到加密附件 {filename}")))?;
+
+    let fid = file_ref.id.clone();
+    let encrypted = with_google_auth(state, client, |c, tok| {
+        let id_ref = fid.clone();
+        async move { c.download_file_bytes(&tok, &id_ref).await }
+    })
+    .await
+    .map_err(map_gdrive_err)?;
+
+    let file_key = decode_attachment_key(&att.enc_key_b64)?;
+    let mut plaintext = Vec::new();
+    decrypt_stream(&mut Cursor::new(&encrypted), &mut plaintext, &file_key)?;
+
+    let actual_hash = sha256_hex(&plaintext).to_lowercase();
+    if actual_hash != att.sha256.to_lowercase() {
+        return Err(AppError::Crypto(format!(
+            "附件 '{}' SHA-256 驗證不符，已捨棄",
+            att.filename
+        )));
+    }
+
+    let path = write_blob_if_missing(&state.attachments_dir, &actual_hash, &plaintext)?;
+    let path_str = path.to_string_lossy().to_string();
+
+    let mut db = state
+        .db
+        .lock()
+        .map_err(|_| AppError::Internal("Database mutex poisoned".into()))?;
+    db.mark_attachment_sync_status(&att.id, "downloaded", Some(&path_str))?;
+    Ok(())
+}
+
+async fn run_google_drive_sync(
+    state: &AppState,
+    sess: &VaultSession,
+) -> Result<SyncRunSummary, AppError> {
+    let client = GoogleDriveClient::new()?;
+
+    // Phase A: Pull unseen remote delta files (using Drive changes cursor, fallback to full listing)
+    let (existing_page_token, mut applied_files) = {
+        let db = state
+            .db
+            .lock()
+            .map_err(|_| AppError::Internal("Database mutex poisoned".into()))?;
+        (
+            db.get_sync_state(KEY_GDRIVE_PAGE_TOKEN)?,
+            load_applied_gdrive_files(&db)?,
+        )
+    };
+
+    let (delta_files, next_page_token) = if let Some(pt) = existing_page_token {
+        let pt_clone = pt.clone();
+        match with_google_auth(state, &client, |c, tok| {
+            let cursor = pt_clone.clone();
+            async move { c.list_delta_changes(&tok, &cursor).await }
+        })
+        .await
+        {
+            Ok(batch) => (batch.files, batch.new_start_page_token),
+            Err(GoogleDriveError::PageTokenExpired) => {
+                let start_tok =
+                    with_google_auth(state, &client, |c, tok| async move {
+                        c.get_start_page_token(&tok).await
+                    })
+                    .await
+                    .map_err(map_gdrive_err)?;
+                let files =
+                    with_google_auth(state, &client, |c, tok| async move {
+                        c.list_delta_files(&tok).await
+                    })
+                    .await
+                    .map_err(map_gdrive_err)?;
+                (files, start_tok)
+            }
+            Err(err) => return Err(map_gdrive_err(err)),
+        }
+    } else {
+        let start_tok = with_google_auth(state, &client, |c, tok| async move {
+            c.get_start_page_token(&tok).await
+        })
+        .await
+        .map_err(map_gdrive_err)?;
+        let files = with_google_auth(state, &client, |c, tok| async move {
+            c.list_delta_files(&tok).await
+        })
+        .await
+        .map_err(map_gdrive_err)?;
+        (files, start_tok)
+    };
+
+    let mut pulled = 0usize;
+    let mut conflicts = 0usize;
+
+    for f in delta_files {
+        if applied_files.contains(&f.id) {
+            continue;
+        }
+        let fid = f.id.clone();
+        let bytes = with_google_auth(state, &client, |c, tok| {
+            let id_ref = fid.clone();
+            async move { c.download_file_bytes(&tok, &id_ref).await }
+        })
+        .await
+        .map_err(map_gdrive_err)?;
+
+        let mut delta: GoogleDeltaFile = serde_json::from_slice(&bytes)
+            .map_err(|e| AppError::Crypto(format!("解析 Google Drive 同步檔 {} 失敗: {e}", f.name)))?;
+        delta.items.sort_by_key(|e| item_type_rank(&e.item_type));
+
+        let mut db = state
+            .db
+            .lock()
+            .map_err(|_| AppError::Internal("Database mutex poisoned".into()))?;
+        for env in &delta.items {
+            if apply_remote_envelope(&mut db, &state.attachments_dir, &sess.dek, env, true)? {
+                conflicts += 1;
+            }
+            pulled += 1;
+        }
+        applied_files.insert(f.id);
+        save_applied_gdrive_files(&mut db, &applied_files)?;
+    }
+
+    {
+        let mut db = state
+            .db
+            .lock()
+            .map_err(|_| AppError::Internal("Database mutex poisoned".into()))?;
+        db.set_sync_state(KEY_GDRIVE_PAGE_TOKEN, &next_page_token)?;
+    }
+
+    // Phase B: Upload pending local attachment blobs
+    let uploaded_attachments = upload_pending_gdrive_attachments(state, &client).await?;
+
+    // Phase C: Push dirty local records as immutable encrypted delta batches
+    let (push_items, trackers, device_id) = {
+        let mut db = state
+            .db
+            .lock()
+            .map_err(|_| AppError::Internal("Database mutex poisoned".into()))?;
+        let (items, trackers) = collect_dirty_push_items(&db, &sess.dek, sess.key_version)?;
+        let device_id = get_or_create_device_id(&mut db)?;
+        (items, trackers, device_id)
+    };
+
+    let mut pushed = 0usize;
+    for batch in build_push_batches(&push_items, MAX_GDRIVE_BATCH_ITEMS, MAX_GDRIVE_BATCH_BYTES) {
+        let envelopes: Vec<RemoteSyncEnvelope> = batch
+            .iter()
+            .map(|item| RemoteSyncEnvelope {
+                id: item.id.clone(),
+                item_type: item.item_type.clone(),
+                version: item.base_version + 1,
+                server_seq: 0,
+                deleted: item.deleted,
+                updated_at: item.updated_at.clone(),
+                nonce_b64: item.nonce_b64.clone(),
+                encrypted_payload_b64: item.encrypted_payload_b64.clone(),
+                key_version: item.key_version,
+            })
+            .collect();
+
+        let delta = GoogleDeltaFile {
+            format_version: 1,
+            device_id: device_id.clone(),
+            created_at: Utc::now().to_rfc3339(),
+            items: envelopes,
+        };
+        let payload = serde_json::to_vec(&delta)
+            .map_err(|e| AppError::Internal(format!("序列化 Google Drive Delta 失敗: {e}")))?;
+
+        let now_ms = Utc::now().timestamp_millis().max(0);
+        let delta_name = format!("delta_{now_ms:013}_{}.json", Uuid::now_v7().simple());
+
+        let uploaded_ref = with_google_auth(state, &client, |c, tok| {
+            let name = delta_name.clone();
+            let data = payload.clone();
+            async move { c.upload_app_data_file(&tok, &name, "application/json", &data).await }
+        })
+        .await
+        .map_err(map_gdrive_err)?;
+
+        let mut db = state
+            .db
+            .lock()
+            .map_err(|_| AppError::Internal("Database mutex poisoned".into()))?;
+        applied_files.insert(uploaded_ref.id);
+        save_applied_gdrive_files(&mut db, &applied_files)?;
+
+        for item in &batch {
+            if let Some(tr) = trackers.get(&item.id) {
+                let new_ver = item.base_version + 1;
+                db.mark_item_synced(&tr.item_type, &tr.id, tr.local_version, new_ver)?;
+                pushed += 1;
+            }
+        }
+    }
+
+    // Phase D: Download missing remote attachments
+    let remote_atts = {
+        let db = state
+            .db
+            .lock()
+            .map_err(|_| AppError::Internal("Database mutex poisoned".into()))?;
+        db.list_remote_attachments(None)?
+    };
+    let mut downloaded_attachments = 0usize;
+    for att in remote_atts {
+        if download_and_store_gdrive_attachment(state, &client, &att)
+            .await
+            .is_ok()
+        {
+            downloaded_attachments += 1;
+        }
+    }
+
+    let synced_at = Utc::now().to_rfc3339();
+    {
+        let mut db = state
+            .db
+            .lock()
+            .map_err(|_| AppError::Internal("Database mutex poisoned".into()))?;
+        db.set_sync_state(KEY_LAST_SYNC_AT, &synced_at)?;
+        db.delete_sync_state(KEY_LAST_ERROR)?;
+    }
+
+    Ok(SyncRunSummary {
+        pushed,
+        pulled,
+        conflicts,
+        uploaded_attachments,
+        downloaded_attachments,
+        synced_at,
+    })
+}
+
 async fn run_sync_inner(state: &AppState) -> Result<SyncRunSummary, AppError> {
     let sess = current_session(state)?;
+    if sess.provider == SyncProvider::GoogleDrive {
+        return run_google_drive_sync(state, &sess).await;
+    }
+
     let client = SyncHttpClient::new()?;
 
     // Phase A: Upload pending local attachment blobs
@@ -1655,5 +2670,104 @@ mod tests {
 
         clear_device_unlock_dek(&attachments_dir);
         assert!(load_device_unlock_dek(&attachments_dir).is_none());
+    }
+
+    #[test]
+    fn google_delta_roundtrip_applies_items_and_preserves_conflicts() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db_a = Database::open_in_memory().unwrap();
+        let mut db_b = Database::open_in_memory().unwrap();
+        let dek = generate_dek();
+
+        let nb = db_a
+            .create_notebook(CreateNotebookInput {
+                parent_id: None,
+                name: "雲端筆記本".into(),
+                icon: None,
+                color: None,
+                sort_order: Some(0),
+                created_at: None,
+                updated_at: None,
+            })
+            .unwrap();
+        let note = db_a
+            .create_note(CreateNoteInput {
+                notebook_id: Some(nb.id.clone()),
+                title: Some("Drive Delta 測試".into()),
+                content_html: Some("<p>來自裝置 A</p>".into()),
+                content_plain: Some("來自裝置 A".into()),
+                editor_mode: Some("wysiwyg".into()),
+                source_url: None,
+                is_pinned: Some(false),
+                is_trashed: None,
+                created_at: None,
+                updated_at: None,
+                tag_ids: None,
+            })
+            .unwrap();
+
+        let (push_items, _) = collect_dirty_push_items(&db_a, &dek, 1).unwrap();
+        let envelopes: Vec<RemoteSyncEnvelope> = push_items
+            .iter()
+            .map(|p| RemoteSyncEnvelope {
+                id: p.id.clone(),
+                item_type: p.item_type.clone(),
+                version: p.base_version + 1,
+                server_seq: 0,
+                deleted: p.deleted,
+                updated_at: p.updated_at.clone(),
+                nonce_b64: p.nonce_b64.clone(),
+                encrypted_payload_b64: p.encrypted_payload_b64.clone(),
+                key_version: p.key_version,
+            })
+            .collect();
+
+        let delta = GoogleDeltaFile {
+            format_version: 1,
+            device_id: "device-a".into(),
+            created_at: Utc::now().to_rfc3339(),
+            items: envelopes,
+        };
+        let bytes = serde_json::to_vec(&delta).unwrap();
+        let mut parsed: GoogleDeltaFile = serde_json::from_slice(&bytes).unwrap();
+        parsed.items.sort_by_key(|e| item_type_rank(&e.item_type));
+
+        for env in &parsed.items {
+            apply_remote_envelope(&mut db_b, dir.path(), &dek, env, true).unwrap();
+        }
+        assert_eq!(db_b.list_notebooks().unwrap().len(), 1);
+        let synced_note = db_b.get_note(&note.id).unwrap();
+        assert_eq!(synced_note.title, "Drive Delta 測試");
+        assert!(!synced_note.dirty);
+    }
+
+    #[test]
+    fn read_sync_status_supports_legacy_cloudflare_and_google_drive() {
+        let mut db = Database::open_in_memory().unwrap();
+        let empty = read_sync_status_from_db(&db, false, false).unwrap();
+        assert!(!empty.configured);
+        assert_eq!(empty.provider, None);
+
+        // Legacy Cloudflare config without KEY_PROVIDER should still resolve as cloudflare
+        db.set_sync_state(KEY_SERVER_URL, "https://worker.example.com")
+            .unwrap();
+        let legacy_cf = read_sync_status_from_db(&db, true, false).unwrap();
+        assert!(legacy_cf.configured);
+        assert_eq!(legacy_cf.provider.as_deref(), Some("cloudflare"));
+        assert_eq!(
+            legacy_cf.server_url.as_deref(),
+            Some("https://worker.example.com")
+        );
+
+        // Google Drive config
+        db.delete_sync_state(KEY_SERVER_URL).unwrap();
+        db.set_sync_state(KEY_PROVIDER, "google_drive").unwrap();
+        db.set_sync_state(KEY_ACCOUNT_EMAIL, "user@gmail.com")
+            .unwrap();
+        let gd = read_sync_status_from_db(&db, true, false).unwrap();
+        assert!(gd.configured);
+        assert_eq!(gd.provider.as_deref(), Some("google_drive"));
+        assert_eq!(gd.account_email.as_deref(), Some("user@gmail.com"));
+        assert_eq!(gd.server_url, None);
     }
 }

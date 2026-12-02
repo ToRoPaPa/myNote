@@ -67,7 +67,7 @@ pub struct RemoteRefreshRes {
     pub refresh_token: String,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteSyncEnvelope {
     pub id: String,

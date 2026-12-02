@@ -243,11 +243,29 @@ pub struct SyncStatus {
     pub syncing: bool,
     pub auto_sync: bool,
     pub remember_unlock: bool,
+    pub provider: Option<String>,
+    pub account_email: Option<String>,
     pub server_url: Option<String>,
     pub last_sync_at: Option<String>,
     pub last_error: Option<String>,
     pub pending_count: i64,
     pub key_version: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GoogleOAuthConfigStatus {
+    pub has_builtin_client: bool,
+    pub custom_client_id: Option<String>,
+    pub has_custom_client_secret: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GoogleOAuthConnectResult {
+    pub email: String,
+    pub vault_initialized: bool,
+    pub key_version: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -9,6 +9,8 @@ import type {
   CreateTagInput,
   DetectedUpnoteBackup,
   FetchedWebPage,
+  GoogleOAuthConfigStatus,
+  GoogleOAuthConnectResult,
   LocalizedImageResult,
   Note,
   Notebook,
@@ -228,6 +230,32 @@ export function syncNow(): Promise<SyncRunSummary> {
 
 export function downloadNoteAttachments(noteId: string): Promise<number> {
   return invoke('download_note_attachments', { noteId });
+}
+
+export function getGoogleOAuthConfig(): Promise<GoogleOAuthConfigStatus> {
+  return invoke('get_google_oauth_config');
+}
+
+export function googleOAuthConnect(
+  customClientId?: string,
+  customClientSecret?: string,
+): Promise<GoogleOAuthConnectResult> {
+  return invoke('google_oauth_connect', {
+    customClientId: customClientId ?? null,
+    customClientSecret: customClientSecret ?? null,
+  });
+}
+
+export function setupGoogleDriveVault(
+  masterPassword: string,
+): Promise<VaultSetupResult> {
+  return invoke('setup_google_drive_vault', { masterPassword });
+}
+
+export function loginGoogleDriveVault(
+  masterPassword: string,
+): Promise<SyncStatus> {
+  return invoke('login_google_drive_vault', { masterPassword });
 }
 
 export function getAppPreferences(): Promise<AppPreferences> {
