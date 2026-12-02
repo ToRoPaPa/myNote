@@ -385,6 +385,7 @@ export interface EnexImportReport {
   tagsImported: number;
   notesImported: number;
   attachmentsImported: number;
+  skippedDuplicates: number;
 }
 
 export interface ImportProgressEvent {

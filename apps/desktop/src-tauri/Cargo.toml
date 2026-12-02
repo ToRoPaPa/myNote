@@ -1,6 +1,6 @@
 [package]
 name = "mynote-desktop"
-version = "0.1.3"
+version = "0.1.4"
 description = "Lightweight local-first E2EE note-taking app"
 authors = ["myNote"]
 edition = "2021"

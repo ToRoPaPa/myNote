@@ -16,7 +16,11 @@ import type { DetectedUpnoteBackup, ImportProgressEvent } from '@mynote/shared';
 import * as api from '@/api/tauri';
 import { useNotesStore, type ImportSummary } from '@/stores/notes';
 import { useUiStore } from '@/stores/ui';
-import { formatFileSizeZh, formatRelativeTimeZh } from '@/utils/content';
+import {
+  formatErrorMessage,
+  formatFileSizeZh,
+  formatRelativeTimeZh,
+} from '@/utils/content';
 
 const props = defineProps<{
   open: boolean;
@@ -62,7 +66,7 @@ async function scanBackups() {
   try {
     detectedBackups.value = await api.detectUpnoteBackups();
   } catch (err) {
-    errorMsg.value = err instanceof Error ? err.message : String(err);
+    errorMsg.value = formatErrorMessage(err);
   } finally {
     scanning.value = false;
   }
@@ -81,12 +85,16 @@ watch(
 );
 
 function notifyAndClose(res: ImportSummary) {
+  const skipped = res.skippedDuplicates ?? 0;
   if (res.notesImported > 0 || res.notebooksImported > 0) {
     const details: string[] = [];
     if (res.notebooksImported > 0) details.push(`${res.notebooksImported} 個筆記本`);
     if (res.notesImported > 0) details.push(`${res.notesImported} 篇筆記`);
     if (res.attachmentsImported > 0) details.push(`${res.attachmentsImported} 個附件`);
-    uiStore.showToast(`已成功匯入 ${details.join('、')}`, 'success', 4200);
+    if (skipped > 0) details.push(`略過 ${skipped} 篇重複`);
+    uiStore.showToast(`已成功匯入 ${details.join('、')}`, 'success', 4800);
+  } else if (skipped > 0) {
+    uiStore.showToast(`所有筆記皆已存在，已略過 ${skipped} 篇重複筆記`, 'info', 4000);
   } else {
     uiStore.showToast('未發現可匯入的筆記內容');
   }
@@ -103,7 +111,7 @@ async function handleImportPath(filePath: string) {
     const res = await notesStore.importFromPaths([clean]);
     notifyAndClose(res);
   } catch (err) {
-    errorMsg.value = err instanceof Error ? err.message : String(err);
+    errorMsg.value = formatErrorMessage(err);
   } finally {
     busy.value = false;
     progress.value = null;
@@ -117,11 +125,15 @@ async function handleBrowseFiles() {
   progress.value = null;
   try {
     const res = await notesStore.importFilesToNotes();
-    if (res.notesImported > 0 || res.notebooksImported > 0) {
+    if (
+      res.notesImported > 0 ||
+      res.notebooksImported > 0 ||
+      (res.skippedDuplicates ?? 0) > 0
+    ) {
       notifyAndClose(res);
     }
   } catch (err) {
-    errorMsg.value = err instanceof Error ? err.message : String(err);
+    errorMsg.value = formatErrorMessage(err);
   } finally {
     busy.value = false;
     progress.value = null;

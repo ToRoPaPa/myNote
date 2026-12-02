@@ -41,6 +41,7 @@ export interface ImportSummary {
   notesImported: number;
   notebooksImported: number;
   attachmentsImported: number;
+  skippedDuplicates?: number;
 }
 
 export const useNotesStore = defineStore('notes', () => {
@@ -845,7 +846,12 @@ export const useNotesStore = defineStore('notes', () => {
       selection.enexPaths.length === 0 &&
       selection.notes.length === 0
     ) {
-      return { notesImported: 0, notebooksImported: 0, attachmentsImported: 0 };
+      return {
+        notesImported: 0,
+        notebooksImported: 0,
+        attachmentsImported: 0,
+        skippedDuplicates: 0,
+      };
     }
 
     await flushPendingSave();
@@ -855,113 +861,126 @@ export const useNotesStore = defineStore('notes', () => {
     let notesImported = 0;
     let notebooksImported = 0;
     let attachmentsImported = 0;
+    let skippedDuplicates = 0;
 
-    for (const upnxPath of selection.upnxPaths) {
-      const report = await api.importUpnxBackup(upnxPath);
-      notesImported += report.notesImported;
-      notebooksImported += report.notebooksImported;
-      attachmentsImported += report.attachmentsImported;
-    }
-
-    const useEnexFilenameAsNotebook =
-      defaultNotebookId === null || selection.enexPaths.length > 1;
-    for (const enexPath of selection.enexPaths) {
-      const report = await api.importEnexFile(
-        enexPath,
-        defaultNotebookId,
-        useEnexFilenameAsNotebook,
-      );
-      notesImported += report.notesImported;
-      notebooksImported += report.notebooksImported;
-      attachmentsImported += report.attachmentsImported;
-    }
-
-    for (const item of selection.notes) {
-      const notebookPath = item.notebookName;
-      let targetNotebookId = defaultNotebookId;
-      if (notebookPath) {
-        const resolved = await ensureNotebookByPath(notebookPath);
-        notebooksImported += resolved.createdCount;
-        targetNotebookId = resolved.id ?? defaultNotebookId;
+    try {
+      for (const upnxPath of selection.upnxPaths) {
+        const report = await api.importUpnxBackup(upnxPath);
+        notesImported += report.notesImported;
+        notebooksImported += report.notebooksImported;
+        attachmentsImported += report.attachmentsImported;
       }
 
-      const tagIds: string[] = [];
-      if (item.tags && item.tags.length > 0) {
-        for (const rawTag of item.tags) {
-          const existing = tags.value.find(
-            (t) => t.name.toLowerCase() === rawTag.toLowerCase(),
-          );
-          if (existing) {
-            tagIds.push(existing.id);
-          } else {
-            const createdTag = await createTag(rawTag);
-            tagIds.push(createdTag.id);
+      const useEnexFilenameAsNotebook =
+        defaultNotebookId === null || selection.enexPaths.length > 1;
+      for (const enexPath of selection.enexPaths) {
+        const report = await api.importEnexFile(
+          enexPath,
+          defaultNotebookId,
+          useEnexFilenameAsNotebook,
+        );
+        notesImported += report.notesImported;
+        notebooksImported += report.notebooksImported;
+        attachmentsImported += report.attachmentsImported;
+        skippedDuplicates += report.skippedDuplicates;
+      }
+
+      for (const item of selection.notes) {
+        const notebookPath = item.notebookName;
+        let targetNotebookId = defaultNotebookId;
+        if (notebookPath) {
+          const resolved = await ensureNotebookByPath(notebookPath);
+          notebooksImported += resolved.createdCount;
+          targetNotebookId = resolved.id ?? defaultNotebookId;
+        }
+
+        const tagIds: string[] = [];
+        if (item.tags && item.tags.length > 0) {
+          for (const rawTag of item.tags) {
+            const existing = tags.value.find(
+              (t) => t.name.toLowerCase() === rawTag.toLowerCase(),
+            );
+            if (existing) {
+              tagIds.push(existing.id);
+            } else {
+              const createdTag = await createTag(rawTag);
+              tagIds.push(createdTag.id);
+            }
           }
         }
-      }
 
-      let created = await api.createNote({
-        notebookId: targetNotebookId,
-        title: item.title,
-        contentHtml: item.contentHtml,
-        contentPlain: item.contentPlain,
-        editorMode: item.editorMode,
-        sourceUrl: item.sourceUrl ?? null,
-        isPinned: item.isPinned,
-        createdAt: item.createdAt,
-        updatedAt: item.updatedAt,
-        tagIds,
-      });
-      notesImported += 1;
-
-      let html = item.contentHtml;
-      let htmlModified = false;
-
-      if (item.sourceFilePath) {
-        const doc = new DOMParser().parseFromString(html, 'text/html');
-        const imgUrlsToReplace = new Map<string, string>();
-        for (const img of Array.from(doc.querySelectorAll('img'))) {
-          const rawSrc = img.getAttribute('src');
-          if (!rawSrc || imgUrlsToReplace.has(rawSrc)) continue;
-          const absPath = resolveRelativeImagePath(item.sourceFilePath, rawSrc);
-          if (!absPath) continue;
-          try {
-            const saved = await api.saveAttachmentFromPath(created.id, absPath);
-            imgUrlsToReplace.set(rawSrc, saved.mediaUrl);
-            attachmentsImported += 1;
-          } catch {
-            // Skip missing relative images gracefully
-          }
-        }
-        for (const [oldSrc, mediaUrl] of imgUrlsToReplace) {
-          html = html.replaceAll(oldSrc, mediaUrl);
-          htmlModified = true;
-        }
-      }
-
-      if (htmlModified) {
-        created = await api.updateNote({
-          id: created.id,
-          contentHtml: html,
-          contentPlain: htmlToPlainText(html),
+        let created = await api.createNote({
+          notebookId: targetNotebookId,
+          title: item.title,
+          contentHtml: item.contentHtml,
+          contentPlain: item.contentPlain,
+          editorMode: item.editorMode,
+          sourceUrl: item.sourceUrl ?? null,
+          isPinned: item.isPinned,
+          createdAt: item.createdAt,
           updatedAt: item.updatedAt,
+          tagIds,
         });
+        notesImported += 1;
+
+        let html = item.contentHtml;
+        let htmlModified = false;
+
+        if (item.sourceFilePath) {
+          const doc = new DOMParser().parseFromString(html, 'text/html');
+          const imgUrlsToReplace = new Map<string, string>();
+          for (const img of Array.from(doc.querySelectorAll('img'))) {
+            const rawSrc = img.getAttribute('src');
+            if (!rawSrc || imgUrlsToReplace.has(rawSrc)) continue;
+            const absPath = resolveRelativeImagePath(item.sourceFilePath, rawSrc);
+            if (!absPath) continue;
+            try {
+              const saved = await api.saveAttachmentFromPath(created.id, absPath);
+              imgUrlsToReplace.set(rawSrc, saved.mediaUrl);
+              attachmentsImported += 1;
+            } catch {
+              // Skip missing relative images gracefully
+            }
+          }
+          for (const [oldSrc, mediaUrl] of imgUrlsToReplace) {
+            html = html.replaceAll(oldSrc, mediaUrl);
+            htmlModified = true;
+          }
+        }
+
+        if (htmlModified) {
+          created = await api.updateNote({
+            id: created.id,
+            contentHtml: html,
+            contentPlain: htmlToPlainText(html),
+            updatedAt: item.updatedAt,
+          });
+        }
+
+        lastCreated = created;
       }
 
-      lastCreated = created;
+      if (lastCreated) {
+        await Promise.all([refreshNoteList(), refreshMetadata()]);
+        await setActiveNoteAndLoad(lastCreated);
+      } else if (
+        (selection.upnxPaths.length > 0 || selection.enexPaths.length > 0)
+      ) {
+        await Promise.all([refreshNoteList(), refreshMetadata()]);
+        if (notes.value.length > 0) {
+          await selectNote(notes.value[0].id);
+        }
+      }
+      return {
+        notesImported,
+        notebooksImported,
+        attachmentsImported,
+        skippedDuplicates,
+      };
+    } finally {
+      await Promise.all([refreshNoteList(), refreshMetadata()]);
+      refreshSyncPending();
     }
-
-    await Promise.all([refreshNoteList(), refreshMetadata()]);
-    if (lastCreated) {
-      await setActiveNoteAndLoad(lastCreated);
-    } else if (
-      (selection.upnxPaths.length > 0 || selection.enexPaths.length > 0) &&
-      notes.value.length > 0
-    ) {
-      await selectNote(notes.value[0].id);
-    }
-    refreshSyncPending();
-    return { notesImported, notebooksImported, attachmentsImported };
   }
 
   async function importFromPaths(paths: string[]): Promise<ImportSummary> {

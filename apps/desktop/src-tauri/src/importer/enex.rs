@@ -13,7 +13,7 @@ use crate::commands::AppState;
 use crate::crypto::sha256_hex;
 use crate::error::AppError;
 use crate::models::{
-    CreateNoteInput, CreateNotebookInput, CreateTagInput, EnexImportReport, ImportProgressEvent,
+    CreateNoteInput, CreateNotebookInput, EnexImportReport, ImportProgressEvent,
 };
 
 use super::{escape_html_text, unquote_import_path};
@@ -110,7 +110,8 @@ pub fn parse_enex_timestamp(raw: &str) -> Option<String> {
     }
 
     let bytes = trimmed.as_bytes();
-    if bytes.len() == 16
+    if trimmed.is_ascii()
+        && bytes.len() == 16
         && (bytes[8] == b'T' || bytes[8] == b't')
         && (bytes[15] == b'Z' || bytes[15] == b'z')
     {
@@ -665,23 +666,31 @@ fn strip_tag_block(html: &str, tag: &str) -> String {
     let open_pat = format!("<{tag}");
     let close_pat = format!("</{tag}>");
     let mut out = html.to_string();
+    let mut search_from = 0usize;
     loop {
         let lower = out.to_ascii_lowercase();
-        let Some(start) = lower.find(&open_pat) else {
+        if search_from >= lower.len() {
+            break;
+        }
+        let Some(rel_start) = lower[search_from..].find(&open_pat) else {
             break;
         };
+        let start = search_from + rel_start;
         let after = start + open_pat.len();
         let next_ok = out.as_bytes().get(after).is_some_and(|b| {
             b.is_ascii_whitespace() || *b == b'>' || *b == b'/'
         });
         if !next_ok {
-            break;
+            search_from = after;
+            continue;
         }
         if let Some(rel_end) = lower[start..].find(&close_pat) {
             let end = start + rel_end + close_pat.len();
             out.replace_range(start..end, "");
+            search_from = start;
         } else if let Some(gt) = find_tag_close_gt(&out, after) {
             out.replace_range(start..gt + 1, "");
+            search_from = start;
         } else {
             break;
         }
@@ -702,6 +711,7 @@ struct StoredEnexResource {
 fn rewrite_en_note_tags(
     input: &str,
     res_by_md5: &HashMap<String, &StoredEnexResource>,
+    skipped_res_errors: &HashMap<String, (String, String)>,
 ) -> String {
     let mut out = String::with_capacity(input.len());
     let mut cursor = 0usize;
@@ -750,12 +760,19 @@ fn rewrite_en_note_tags(
                     .trim()
                     .to_ascii_lowercase();
                 let matched = res_by_md5.get(&hash).copied();
+                let skipped = skipped_res_errors.get(&hash);
                 let is_image = type_attr.starts_with("image/")
                     || matched
                         .map(|r| r.mime_type.to_ascii_lowercase().starts_with("image/"))
                         .unwrap_or(false);
 
-                if is_image {
+                if let Some((fname, reason)) = skipped {
+                    out.push_str(&format!(
+                        "<p>📎 附件略過（{}：{}）</p>",
+                        escape_html_text(fname),
+                        escape_html_text(reason)
+                    ));
+                } else if is_image {
                     if let Some(res) = matched {
                         out.push_str(&format!(
                             "<img src=\"{}\" alt=\"{}\" />",
@@ -924,11 +941,46 @@ where
         };
         let parsed = parse_single_note_xml(&note_xml);
 
-        // Prepare and write attachment blobs outside DB mutex lock
+        // Skip duplicate notes that were already imported in this notebook
+        if let Some(ref created_at) = parsed.created_at {
+            let is_dup = {
+                let db = state
+                    .db
+                    .lock()
+                    .map_err(|_| AppError::Internal("Database mutex poisoned".into()))?;
+                db.has_note_with_title_and_created_at(
+                    target_notebook_id.as_deref(),
+                    &parsed.title,
+                    created_at,
+                )?
+            };
+            if is_dup {
+                report.skipped_duplicates += 1;
+                on_progress(ImportProgressEvent {
+                    filename: filename.clone(),
+                    notes_imported: report.notes_imported,
+                    attachments_imported: report.attachments_imported,
+                    percent: compute_percent(stream.bytes_read, file_size),
+                    stage: "importing".into(),
+                });
+                continue;
+            }
+        }
+
+        // Prepare and write attachment blobs outside DB mutex lock (fault-tolerant per resource)
         let mut stored_resources = Vec::with_capacity(parsed.resources.len());
+        let mut skipped_res_errors: HashMap<String, (String, String)> = HashMap::new();
         for res in parsed.resources {
             let sha256 = sha256_hex(&res.bytes).to_lowercase();
-            let blob_path = write_blob_if_missing(&state.attachments_dir, &sha256, &res.bytes)?;
+            let blob_path = match write_blob_if_missing(&state.attachments_dir, &sha256, &res.bytes)
+            {
+                Ok(p) => p,
+                Err(err) => {
+                    skipped_res_errors
+                        .insert(res.md5.clone(), (res.filename.clone(), err.to_string()));
+                    continue;
+                }
+            };
             let mime = {
                 let trimmed = res.mime_type.trim();
                 if trimmed.is_empty() || trimmed == "application/octet-stream" {
@@ -959,7 +1011,8 @@ where
         }
 
         let inner_html = extract_en_note_inner_html(&parsed.raw_content);
-        let rewritten_html = rewrite_en_note_tags(&inner_html, &res_by_md5);
+        let rewritten_html =
+            rewrite_en_note_tags(&inner_html, &res_by_md5, &skipped_res_errors);
         let mut clean_html = strip_tag_block(&rewritten_html, "script");
         clean_html = strip_tag_block(&clean_html, "style");
         clean_html = strip_tag_block(&clean_html, "iframe");
@@ -984,13 +1037,12 @@ where
                 let tag_id = if let Some(existing_id) = tag_name_to_local.get(&lower) {
                     existing_id.clone()
                 } else {
-                    let created = db.create_tag(CreateTagInput {
-                        name: clean.to_string(),
-                        color: None,
-                    })?;
-                    tag_name_to_local.insert(lower, created.id.clone());
-                    report.tags_imported += 1;
-                    created.id
+                    let (tag_row, was_created) = db.get_or_create_tag(clean)?;
+                    tag_name_to_local.insert(lower, tag_row.id.clone());
+                    if was_created {
+                        report.tags_imported += 1;
+                    }
+                    tag_row.id
                 };
                 if seen_tags.insert(tag_id.clone()) {
                     tag_ids.push(tag_id);
@@ -1173,41 +1225,59 @@ mod tests {
         assert_eq!(report.tags_imported, 2);
         assert_eq!(report.notes_imported, 2);
         assert_eq!(report.attachments_imported, 2);
+        assert_eq!(report.skipped_duplicates, 0);
 
         assert!(progress_events.len() >= 3);
         assert_eq!(progress_events.last().unwrap().percent, 100);
         assert_eq!(progress_events.last().unwrap().notes_imported, 2);
 
-        let db = state.db.lock().unwrap();
-        let nbs = db.list_notebooks().unwrap();
-        assert_eq!(nbs.len(), 1);
-        assert_eq!(nbs[0].name, "BL文章 (97 則記事)");
+        {
+            let db = state.db.lock().unwrap();
+            let nbs = db.list_notebooks().unwrap();
+            assert_eq!(nbs.len(), 1);
+            assert_eq!(nbs[0].name, "BL文章 (97 則記事)");
 
-        let notes = db.list_notes(Default::default()).unwrap();
-        assert_eq!(notes.len(), 2);
+            let notes = db.list_notes(Default::default()).unwrap();
+            assert_eq!(notes.len(), 2);
 
-        let first_summary = notes
-            .iter()
-            .find(|n| n.title == "第一篇 & 測試筆記")
-            .unwrap();
-        let first = db.get_note(&first_summary.id).unwrap();
-        assert_eq!(first.source_url.as_deref(), Some("https://example.com/post/1"));
-        assert_eq!(first.created_at, "2023-10-01T08:00:00+00:00");
-        assert_eq!(first.updated_at, "2024-01-02T12:34:56+00:00");
-        assert_eq!(first.notebook_id.as_deref(), Some(nbs[0].id.as_str()));
-        assert!(!first.content_html.contains("<script"));
-        assert!(first
-            .content_html
-            .contains(&format!("mynote-media://localhost/{png_sha256}")));
-        assert!(first.content_html.contains("📎 附件：guide.pdf"));
-        assert!(first.content_html.contains("☑ 完成項目"));
-        assert!(first.content_html.contains("☐ 待辦項目"));
+            let first_summary = notes
+                .iter()
+                .find(|n| n.title == "第一篇 & 測試筆記")
+                .unwrap();
+            let first = db.get_note(&first_summary.id).unwrap();
+            assert_eq!(first.source_url.as_deref(), Some("https://example.com/post/1"));
+            assert_eq!(first.created_at, "2023-10-01T08:00:00+00:00");
+            assert_eq!(first.updated_at, "2024-01-02T12:34:56+00:00");
+            assert_eq!(first.notebook_id.as_deref(), Some(nbs[0].id.as_str()));
+            assert!(!first.content_html.contains("<script"));
+            assert!(first
+                .content_html
+                .contains(&format!("mynote-media://localhost/{png_sha256}")));
+            assert!(first.content_html.contains("📎 附件：guide.pdf"));
+            assert!(first.content_html.contains("☑ 完成項目"));
+            assert!(first.content_html.contains("☐ 待辦項目"));
 
-        let tag_names: Vec<&str> = first.tags.iter().map(|t| t.name.as_str()).collect();
-        assert!(tag_names.contains(&"BL小說"));
-        assert!(tag_names.contains(&"收藏"));
+            let tag_names: Vec<&str> = first.tags.iter().map(|t| t.name.as_str()).collect();
+            assert!(tag_names.contains(&"BL小說"));
+            assert!(tag_names.contains(&"收藏"));
 
-        let atts = db.list_note_attachments(&first.id).unwrap();
-        assert_eq!(atts.len(), 2);
+            let atts = db.list_note_attachments(&first.id).unwrap();
+            assert_eq!(atts.len(), 2);
+        }
+
+        // Re-importing should reuse existing notebook & skip duplicate note with <created>
+        let second_report =
+            import_enex_file_with_progress(&state, &quoted_path, None, true, |_| {}).unwrap();
+        assert_eq!(second_report.notebooks_imported, 0);
+        assert_eq!(second_report.skipped_duplicates, 1);
+        assert_eq!(second_report.notes_imported, 1);
+
+        // Verify idempotent mixed-case tag creation does not error
+        let (existing_tag, created) = {
+            let mut db = state.db.lock().unwrap();
+            db.get_or_create_tag("bl小說").unwrap()
+        };
+        assert!(!created);
+        assert_eq!(existing_tag.name, "BL小說");
     }
 }

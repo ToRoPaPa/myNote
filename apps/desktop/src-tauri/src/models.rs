@@ -327,6 +327,7 @@ pub struct EnexImportReport {
     pub tags_imported: usize,
     pub notes_imported: usize,
     pub attachments_imported: usize,
+    pub skipped_duplicates: usize,
 }
 
 #[derive(Debug, Clone, Serialize)]

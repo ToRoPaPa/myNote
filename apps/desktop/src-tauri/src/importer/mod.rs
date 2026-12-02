@@ -21,8 +21,8 @@ use crate::crypto::sha256_hex;
 use crate::db::Database;
 use crate::error::AppError;
 use crate::models::{
-    CreateNoteInput, CreateNotebookInput, CreateTagInput, DetectedUpnoteBackup,
-    ImportProgressEvent, UpnxImportReport,
+    CreateNoteInput, CreateNotebookInput, DetectedUpnoteBackup, ImportProgressEvent,
+    UpnxImportReport,
 };
 
 const LOCAL_UPNOTE_IMG_PREFIX: &str = "http://localhost:9425/images/";
@@ -533,13 +533,12 @@ fn import_parsed_upnx_into_db(
         let local_id = if let Some(id) = tag_name_to_local.get(&lower) {
             id.clone()
         } else {
-            let created = db.create_tag(CreateTagInput {
-                name: name.to_string(),
-                color: None,
-            })?;
-            tag_name_to_local.insert(lower, created.id.clone());
-            report.tags_imported += 1;
-            created.id
+            let (tag_row, was_created) = db.get_or_create_tag(name)?;
+            tag_name_to_local.insert(lower, tag_row.id.clone());
+            if was_created {
+                report.tags_imported += 1;
+            }
+            tag_row.id
         };
         upnx_tag_to_local.insert(t.id.clone(), local_id.clone());
         if let Some(ref tag_notes) = t.notes {
@@ -573,13 +572,12 @@ fn import_parsed_upnx_into_db(
                     let local_id = if let Some(id) = tag_name_to_local.get(&lower) {
                         id.clone()
                     } else {
-                        let created = db.create_tag(CreateTagInput {
-                            name: clean_name.to_string(),
-                            color: None,
-                        })?;
-                        tag_name_to_local.insert(lower, created.id.clone());
-                        report.tags_imported += 1;
-                        created.id
+                        let (tag_row, was_created) = db.get_or_create_tag(clean_name)?;
+                        tag_name_to_local.insert(lower, tag_row.id.clone());
+                        if was_created {
+                            report.tags_imported += 1;
+                        }
+                        tag_row.id
                     };
                     tag_ids.push(local_id);
                 }

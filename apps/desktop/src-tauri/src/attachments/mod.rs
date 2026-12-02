@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use crate::error::AppError;
 use crate::models::CleanupReport;
 
-pub const MAX_ATTACHMENT_BYTES: usize = 50 * 1024 * 1024;
+pub const MAX_ATTACHMENT_BYTES: usize = 200 * 1024 * 1024;
 pub const MEDIA_PROTOCOL_SCHEME: &str = "mynote-media";
 
 /// Validates that a hash string is exactly 64 ASCII hexadecimal characters (prevents path traversal).
@@ -98,7 +98,27 @@ pub fn write_blob_if_missing(
     let tmp_name = format!(".{normalized}.{}.tmp", uuid::Uuid::now_v7());
     let tmp_path = attachments_dir.join(tmp_name);
     fs::write(&tmp_path, bytes)?;
-    fs::rename(&tmp_path, &target)?;
+
+    // Retry briefly against transient Windows Defender / antivirus file locks on `.tmp`
+    for delay_ms in [15_u64, 30, 60, 120, 240] {
+        match fs::rename(&tmp_path, &target) {
+            Ok(()) => return Ok(target),
+            Err(_) if target.exists() => {
+                let _ = fs::remove_file(&tmp_path);
+                return Ok(target);
+            }
+            Err(_) => {
+                std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+            }
+        }
+    }
+
+    if fs::rename(&tmp_path, &target).is_err() {
+        if !target.exists() {
+            fs::write(&target, bytes)?;
+        }
+        let _ = fs::remove_file(&tmp_path);
+    }
     Ok(target)
 }
 

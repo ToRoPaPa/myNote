@@ -511,6 +511,27 @@ impl Database {
         self.get_note(&id)
     }
 
+    /// Checks whether a non-deleted note with matching notebook, title, and creation timestamp already exists (for idempotent ENEX re-imports).
+    pub fn has_note_with_title_and_created_at(
+        &self,
+        notebook_id: Option<&str>,
+        title: &str,
+        created_at: &str,
+    ) -> Result<bool, AppError> {
+        let exists: bool = self.conn.query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM notes
+                WHERE deleted_at IS NULL
+                  AND title = ?1
+                  AND created_at = ?2
+                  AND ((?3 IS NULL AND notebook_id IS NULL) OR notebook_id = ?3)
+            )",
+            params![title, created_at, notebook_id],
+            |r| r.get(0),
+        )?;
+        Ok(exists)
+    }
+
     pub fn update_note(&mut self, input: UpdateNoteInput) -> Result<Note, AppError> {
         let existing = self.get_note(&input.id)?;
 
@@ -687,6 +708,33 @@ impl Database {
         )?;
 
         self.get_tag(&id)
+    }
+
+    /// Looks up a tag case-insensitively or creates it idempotently; returns `(tag, created)`.
+    pub fn get_or_create_tag(&mut self, raw_name: &str) -> Result<(Tag, bool), AppError> {
+        let name = raw_name.trim();
+        if name.is_empty() {
+            return Err(AppError::InvalidInput("Tag name cannot be empty".into()));
+        }
+        if let Some(existing) = self
+            .conn
+            .query_row(
+                "SELECT id, name, color, created_at, updated_at, deleted_at, version, dirty
+                 FROM tags
+                 WHERE name = ?1 COLLATE NOCASE AND deleted_at IS NULL
+                 LIMIT 1",
+                params![name],
+                |row| row_to_tag(row, false),
+            )
+            .optional()?
+        {
+            return Ok((existing, false));
+        }
+        let created = self.create_tag(CreateTagInput {
+            name: name.to_string(),
+            color: None,
+        })?;
+        Ok((created, true))
     }
 
     pub fn get_tag(&self, id: &str) -> Result<Tag, AppError> {
