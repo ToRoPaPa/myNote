@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Privacy Policy / 隱私權政策 — myNote</title>
+  <link rel="icon" type="image/png" href="./logo.png" />
+  <style>
+    :root {
+      --bg: #0b0d12;
+      --surface: #131722;
+      --border: #232a3b;
+      --text: #f3f5f9;
+      --muted: #9aa4b8;
+      --accent: #a5b4fc;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans TC", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.75;
+    }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    .container { max-width: 820px; margin: 0 auto; padding: 0 24px 64px; }
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 20px 0;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 36px;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; color: var(--text); }
+    .brand img { width: 30px; height: 30px; border-radius: 8px; }
+    nav { display: flex; gap: 18px; font-size: 14px; }
+    h1 { font-size: 28px; margin: 0 0 8px; }
+    .updated { color: var(--muted); font-size: 13px; margin-bottom: 28px; }
+    section {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 22px 24px;
+      margin-bottom: 18px;
+    }
+    h2 { margin: 0 0 10px; font-size: 18px; }
+    ul { margin: 8px 0 0; padding-left: 20px; color: var(--muted); }
+    li { margin-bottom: 6px; }
+    p { margin: 8px 0; color: var(--muted); }
+    code { background: #1e2536; padding: 2px 6px; border-radius: 6px; font-size: 13px; color: #e2e8f0; }
+    .highlight { border-color: rgba(99, 102, 241, 0.45); background: rgba(99, 102, 241, 0.08); }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <a class="brand" href="./index.html">
+        <img src="./logo.png" alt="myNote Logo" />
+        <span>myNote</span>
+      </a>
+      <nav>
+        <a href="./index.html">首頁 Home</a>
+        <a href="./terms.html">服務條款 Terms</a>
+        <a href="https://github.com/ToRoPaPa/myNote">GitHub</a>
+      </nav>
+    </header>
+
+    <h1>隱私權政策 (Privacy Policy)</h1>
+    <div class="updated">最後更新日期 (Last Updated)：2026-12-02</div>
+
+    <section class="highlight">
+      <h2>1. 核心原則：零知識與無開發者伺服器 (Zero-Knowledge &amp; No Developer Servers)</h2>
+      <p>
+        <strong>myNote</strong> 是一款離線優先（Local-First）的開源桌面筆記軟體。開發者<strong>不營運任何集中式伺服器</strong>，不會、也無法存取、收集、查看、出售或分析您的任何筆記內容、附件或個人資訊。
+      </p>
+      <p>
+        <strong>English Summary:</strong> myNote is a local-first open-source desktop application. The developer operates no central servers and does not collect, access, share, or sell your notes, attachments, or personal data.
+      </p>
+    </section>
+
+    <section>
+      <h2>2. 我們向 Google 申請的權限與用途 (Google OAuth Scopes &amp; Data Usage)</h2>
+      <p>當您選擇使用「Google Drive 雲端同步」功能時，myNote 透過 Google OAuth 2.0（含 PKCE）向您請求以下最小必要權限：</p>
+      <ul>
+        <li>
+          <code>https://www.googleapis.com/auth/drive.appdata</code>：僅用於讀寫您個人 Google Drive 專屬的「應用程式隱藏資料夾（<code>appDataFolder</code>）」中的 myNote 加密同步檔案（<code>vault.json</code>、加密增量包 <code>delta_*.json</code> 與加密附件 <code>att_*.mn01</code>）。myNote <strong>無法存取或檢視</strong>您 Google Drive 中的任何其他個人檔案或資料夾。
+        </li>
+        <li>
+          <code>openid</code> 與 <code>email</code>：僅用於取得您授權登入的 Google 帳號電子郵件地址，並於桌面端介面顯示目前同步綁定的帳號身分，以便您辨識多裝置是否登入同一帳號。
+        </li>
+      </ul>
+      <p>
+        <strong>English Summary:</strong> myNote requests only <code>drive.appdata</code> (restricted exclusively to myNote's hidden application data folder; myNote cannot see or access any other Google Drive files), <code>openid</code>, and <code>email</code> (solely to display the signed-in account email in the desktop app UI).
+      </p>
+    </section>
+
+    <section>
+      <h2>3. 端對端加密保護 (End-to-End Encryption)</h2>
+      <ul>
+        <li>在上傳至 Google Drive <code>appDataFolder</code>（或您自行部署的 Cloudflare Workers）之前，所有筆記標題、內文、筆記本名稱、標籤與附件皆會先於本機端使用您的主密碼經 Argon2id 派生金鑰，並以 <strong>XChaCha20-Poly1305</strong> 加密。</li>
+        <li>Google Drive 僅保存加密後的密文；未經您的主密碼或救援金鑰（<code>MNK1-...</code>），任何第三方（包含 Google 與開發者）皆無法解密您的筆記資料。</li>
+      </ul>
+    </section>
+
+    <section>
+      <h2>4. 憑證儲存與資料刪除 (Token Storage, Revocation &amp; Deletion)</h2>
+      <ul>
+        <li>Google OAuth Refresh Token 會先以您的保險庫金鑰加密後，僅儲存於您本機裝置的應用程式資料夾中（不會傳送至任何外部伺服器）。</li>
+        <li>您可隨時在 myNote 的「雲端同步設定」點擊<strong>「中斷連線」</strong>，程式將自動清除本機憑證並向 Google 撤銷授權（Revoke Token）。您亦可隨時前往 Google 帳號的「第三方應用程式存取權」或 Google Drive「管理應用程式」中移除 myNote 並刪除隱藏資料夾中的加密同步資料（本機已建立的筆記仍會安全保留於您的電腦上）。</li>
+      </ul>
+    </section>
+
+    <section class="highlight">
+      <h2>5. Google API Services User Data Policy (Limited Use Disclosure)</h2>
+      <p>
+        myNote's use and transfer to any other app of information received from Google APIs will adhere to the
+        <a href="https://developers.google.com/terms/api-data-policy" target="_blank" rel="noopener noreferrer">Google API Services User Data Policy</a>,
+        including the <strong>Limited Use requirements</strong>.
+      </p>
+      <ul>
+        <li>Google API data is used strictly to provide user-facing encrypted note synchronization inside the myNote desktop application.</li>
+        <li>myNote does not transfer Google user data to third parties, does not use it for advertising, and does not use Google Workspace or Google API data to train generalized AI/ML models.</li>
+      </ul>
+    </section>
+
+    <section>
+      <h2>6. 聯絡方式 (Contact)</h2>
+      <p>
+        若您對本隱私權政策有任何疑問，請透過 GitHub Repository 回報與聯繫：
+        <a href="https://github.com/ToRoPaPa/myNote/issues">https://github.com/ToRoPaPa/myNote/issues</a>
+      </p>
+    </section>
+  </div>
+</body>
+</html>
