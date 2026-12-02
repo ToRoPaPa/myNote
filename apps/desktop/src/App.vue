@@ -23,6 +23,7 @@ const uiStore = useUiStore();
 const updaterStore = useUpdaterStore();
 
 const noteListRef = ref<InstanceType<typeof NoteList> | null>(null);
+const editorPaneRef = ref<InstanceType<typeof EditorPane> | null>(null);
 
 const clipperOpen = ref(false);
 const clipperBusy = ref(false);
@@ -152,6 +153,23 @@ function handleDeletePermanent(id: string, title: string) {
   );
 }
 
+function handleBatchDeletePermanent(ids: string[], onDone: () => void) {
+  openModal(
+    {
+      mode: 'confirm',
+      title: `永久刪除選取的 ${ids.length} 篇筆記？`,
+      description: '此操作無法復原，選取的筆記與附件關聯將被永久移除。',
+      confirmLabel: '永久刪除',
+      danger: true,
+    },
+    async () => {
+      const count = await notesStore.batchDeleteNotesPermanently(ids);
+      onDone();
+      uiStore.showToast(`已永久刪除 ${count} 篇筆記`);
+    },
+  );
+}
+
 function handleRequestLink(initialHref: string, apply: (href: string) => void) {
   openModal(
     {
@@ -228,6 +246,12 @@ function handleKeydown(e: KeyboardEvent) {
       uiStore.noteListCollapsed = false;
     }
     noteListRef.value?.focusSearch();
+  } else if (key === 'f') {
+    e.preventDefault();
+    editorPaneRef.value?.openFind(false);
+  } else if (key === 'h') {
+    e.preventDefault();
+    editorPaneRef.value?.openFind(true);
   } else if (key === 's') {
     e.preventDefault();
     void notesStore
@@ -377,9 +401,11 @@ onBeforeUnmount(() => {
       <NoteList
         v-show="!uiStore.noteListCollapsed"
         ref="noteListRef"
+        @request-batch-delete-permanent="handleBatchDeletePermanent"
       />
 
       <EditorPane
+        ref="editorPaneRef"
         @request-delete-permanent="handleDeletePermanent"
         @request-link="handleRequestLink"
       />

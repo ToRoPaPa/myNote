@@ -60,6 +60,12 @@ select option {
   color: #52525b;
 }
 
+.tiptap-editor .ProseMirror h1,
+.tiptap-editor .ProseMirror h2,
+.tiptap-editor .ProseMirror h3 {
+  scroll-margin-top: 1.5rem;
+}
+
 .tiptap-editor .ProseMirror h1 {
   font-size: 1.65rem;
   font-weight: 700;
@@ -260,4 +266,31 @@ select option {
 .tiptap-editor .ProseMirror pre .hljs-title,
 .tiptap-editor .ProseMirror pre .hljs-function {
   color: #60a5fa;
+}
+
+/* In-note Find & Replace match highlights (TipTap + CodeMirror 6) */
+.mynote-find-match,
+.cm-mynote-find-match {
+  background-color: rgba(250, 204, 21, 0.42);
+  border-radius: 2px;
+}
+
+.dark .mynote-find-match,
+.dark .cm-mynote-find-match {
+  background-color: rgba(250, 204, 21, 0.3);
+}
+
+.mynote-find-match-active,
+.cm-mynote-find-match-active {
+  background-color: #f59e0b;
+  color: #18181b;
+  border-radius: 2px;
+  box-shadow: 0 0 0 1px #d97706;
+}
+
+.dark .mynote-find-match-active,
+.dark .cm-mynote-find-match-active {
+  background-color: #fbbf24;
+  color: #18181b;
+  box-shadow: 0 0 0 1px #d97706;
 }

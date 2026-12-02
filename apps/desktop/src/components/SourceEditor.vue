@@ -1,10 +1,84 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { basicSetup, EditorView } from 'codemirror';
-import { Compartment, EditorState } from '@codemirror/state';
+import { Compartment, EditorState, RangeSetBuilder, StateEffect, StateField } from '@codemirror/state';
+import { Decoration, type DecorationSet } from '@codemirror/view';
 import { markdown } from '@codemirror/lang-markdown';
 import { html } from '@codemirror/lang-html';
 import { oneDark } from '@codemirror/theme-one-dark';
+import { findTextMatches, type TextMatchRange } from '@/utils/editorTools';
+
+interface SearchSpec {
+  query: string;
+  caseSensitive: boolean;
+  activeIndex: number;
+}
+
+interface SearchFieldState {
+  spec: SearchSpec;
+  matches: TextMatchRange[];
+  decorations: DecorationSet;
+}
+
+const setSearchEffect = StateEffect.define<SearchSpec>();
+
+const baseMatchDeco = Decoration.mark({ class: 'cm-mynote-find-match' });
+const activeMatchDeco = Decoration.mark({
+  class: 'cm-mynote-find-match cm-mynote-find-match-active',
+});
+
+function computeSearchFieldState(
+  docText: string,
+  spec: SearchSpec,
+): SearchFieldState {
+  const matches = findTextMatches(docText, spec.query, spec.caseSensitive);
+  const activeIndex =
+    matches.length > 0
+      ? ((spec.activeIndex % matches.length) + matches.length) % matches.length
+      : 0;
+  const builder = new RangeSetBuilder<Decoration>();
+  for (let i = 0; i < matches.length; i += 1) {
+    const m = matches[i];
+    builder.add(m.from, m.to, i === activeIndex ? activeMatchDeco : baseMatchDeco);
+  }
+  return {
+    spec: { ...spec, activeIndex },
+    matches,
+    decorations: builder.finish(),
+  };
+}
+
+const searchField = StateField.define<SearchFieldState>({
+  create() {
+    return {
+      spec: { query: '', caseSensitive: false, activeIndex: 0 },
+      matches: [],
+      decorations: Decoration.none,
+    };
+  },
+  update(value, tr) {
+    let nextSpec: SearchSpec | null = null;
+    for (const effect of tr.effects) {
+      if (effect.is(setSearchEffect)) {
+        nextSpec = effect.value;
+      }
+    }
+    if (!nextSpec && !tr.docChanged) {
+      return value;
+    }
+    const specToApply = nextSpec ?? value.spec;
+    if (!specToApply.query) {
+      if (!value.spec.query && !nextSpec) return value;
+      return {
+        spec: { query: '', caseSensitive: specToApply.caseSensitive, activeIndex: 0 },
+        matches: [],
+        decorations: Decoration.none,
+      };
+    }
+    return computeSearchFieldState(tr.state.doc.toString(), specToApply);
+  },
+  provide: (f) => EditorView.decorations.from(f, (s) => s.decorations),
+});
 
 const props = defineProps<{
   modelValue: string;
@@ -15,6 +89,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   'update:modelValue': [value: string];
+  searchStats: [total: number, activeIndex: number];
 }>();
 
 const containerEl = ref<HTMLDivElement | null>(null);
@@ -55,9 +130,16 @@ onMounted(() => {
       langCompartment.of(getLangExtension(props.language)),
       themeCompartment.of(props.dark ? oneDark : []),
       readOnlyCompartment.of(EditorState.readOnly.of(Boolean(props.readOnly))),
+      searchField,
       EditorView.updateListener.of((update) => {
-        if (update.docChanged && !suppressingUpdate) {
-          emit('update:modelValue', update.state.doc.toString());
+        if (update.docChanged) {
+          if (!suppressingUpdate) {
+            emit('update:modelValue', update.state.doc.toString());
+          }
+          const st = update.state.field(searchField, false);
+          if (st && st.spec.query) {
+            emit('searchStats', st.matches.length, st.spec.activeIndex);
+          }
         }
       }),
     ],
@@ -109,6 +191,113 @@ watch(
     });
   },
 );
+
+function getSearchResult(): { total: number; activeIndex: number } {
+  if (!view) return { total: 0, activeIndex: 0 };
+  const st = view.state.field(searchField, false);
+  return {
+    total: st?.matches.length ?? 0,
+    activeIndex: st?.spec.activeIndex ?? 0,
+  };
+}
+
+function setSearch(
+  query: string,
+  caseSensitive: boolean,
+  activeIndex = 0,
+): { total: number; activeIndex: number } {
+  if (!view) return { total: 0, activeIndex: 0 };
+  view.dispatch({
+    effects: setSearchEffect.of({ query, caseSensitive, activeIndex }),
+  });
+  const st = view.state.field(searchField, false);
+  const active = st?.matches[st.spec.activeIndex];
+  if (active) {
+    view.dispatch({
+      effects: EditorView.scrollIntoView(active.from, { y: 'center' }),
+    });
+  }
+  return getSearchResult();
+}
+
+function stepSearch(delta: 1 | -1): { total: number; activeIndex: number } {
+  if (!view) return { total: 0, activeIndex: 0 };
+  const st = view.state.field(searchField, false);
+  if (!st || st.matches.length === 0) {
+    return { total: 0, activeIndex: 0 };
+  }
+  return setSearch(
+    st.spec.query,
+    st.spec.caseSensitive,
+    st.spec.activeIndex + delta,
+  );
+}
+
+function replaceCurrent(
+  replacement: string,
+): { total: number; activeIndex: number; replaced: number } {
+  if (!view || props.readOnly) {
+    return { ...getSearchResult(), replaced: 0 };
+  }
+  const st = view.state.field(searchField, false);
+  if (!st || st.matches.length === 0) {
+    return { total: 0, activeIndex: 0, replaced: 0 };
+  }
+  const current = st.matches[st.spec.activeIndex];
+  if (!current) {
+    return { ...getSearchResult(), replaced: 0 };
+  }
+  view.dispatch({
+    changes: { from: current.from, to: current.to, insert: replacement },
+  });
+  const updated = view.state.field(searchField, false);
+  const nextActive = updated?.matches[updated.spec.activeIndex];
+  if (nextActive) {
+    view.dispatch({
+      effects: EditorView.scrollIntoView(nextActive.from, { y: 'center' }),
+    });
+  }
+  return { ...getSearchResult(), replaced: 1 };
+}
+
+function replaceAll(
+  replacement: string,
+): { total: number; activeIndex: number; replaced: number } {
+  if (!view || props.readOnly) {
+    return { ...getSearchResult(), replaced: 0 };
+  }
+  const st = view.state.field(searchField, false);
+  if (!st || st.matches.length === 0) {
+    return { total: 0, activeIndex: 0, replaced: 0 };
+  }
+  const count = st.matches.length;
+  view.dispatch({
+    changes: st.matches.map((m) => ({
+      from: m.from,
+      to: m.to,
+      insert: replacement,
+    })),
+  });
+  return { ...getSearchResult(), replaced: count };
+}
+
+function scrollToLine(lineNumber: number) {
+  if (!view) return;
+  const clamped = Math.max(1, Math.min(view.state.doc.lines, lineNumber));
+  const line = view.state.doc.line(clamped);
+  view.dispatch({
+    selection: { anchor: line.from },
+    effects: EditorView.scrollIntoView(line.from, { y: 'start', yMargin: 24 }),
+  });
+}
+
+defineExpose({
+  setSearch,
+  stepSearch,
+  replaceCurrent,
+  replaceAll,
+  scrollToLine,
+});
 
 onBeforeUnmount(() => {
   view?.destroy();

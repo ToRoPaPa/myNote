@@ -15,6 +15,7 @@ export interface ToastMessage {
 const THEME_STORAGE_KEY = 'mynote-theme';
 const SORT_FIELD_STORAGE_KEY = 'mynote-sort-field';
 const SORT_DIR_STORAGE_KEY = 'mynote-sort-dir';
+const OUTLINE_OPEN_STORAGE_KEY = 'mynote-outline-open';
 
 function loadInitialTheme(): ThemePreference {
   const saved = localStorage.getItem(THEME_STORAGE_KEY);
@@ -50,6 +51,9 @@ export const useUiStore = defineStore('ui', () => {
   );
   const sidebarCollapsed = ref(false);
   const noteListCollapsed = ref(false);
+  const outlineOpen = ref<boolean>(
+    localStorage.getItem(OUTLINE_OPEN_STORAGE_KEY) === 'true',
+  );
   const toast = ref<ToastMessage | null>(null);
 
   const settingsModalOpen = ref(false);
@@ -104,6 +108,11 @@ export const useUiStore = defineStore('ui', () => {
 
   function toggleSidebar() {
     sidebarCollapsed.value = !sidebarCollapsed.value;
+  }
+
+  function toggleOutline() {
+    outlineOpen.value = !outlineOpen.value;
+    localStorage.setItem(OUTLINE_OPEN_STORAGE_KEY, String(outlineOpen.value));
   }
 
   function toggleFocusMode() {
@@ -190,6 +199,7 @@ export const useUiStore = defineStore('ui', () => {
     isDark,
     sidebarCollapsed,
     noteListCollapsed,
+    outlineOpen,
     focusMode,
     toast,
     settingsModalOpen,
@@ -199,6 +209,7 @@ export const useUiStore = defineStore('ui', () => {
     setTheme,
     cycleTheme,
     toggleSidebar,
+    toggleOutline,
     toggleFocusMode,
     showToast,
     loadPreferences,

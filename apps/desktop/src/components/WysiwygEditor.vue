@@ -1,6 +1,9 @@
 <script setup lang="ts">
-import { onBeforeUnmount, watch } from 'vue';
-import { EditorContent, useEditor } from '@tiptap/vue-3';
+import { onBeforeUnmount, ref, watch } from 'vue';
+import { EditorContent, Extension, useEditor } from '@tiptap/vue-3';
+import type { Node as PMNode } from '@tiptap/pm/model';
+import { Plugin, PluginKey } from '@tiptap/pm/state';
+import { Decoration, DecorationSet } from '@tiptap/pm/view';
 import StarterKit from '@tiptap/starter-kit';
 import Placeholder from '@tiptap/extension-placeholder';
 import Link from '@tiptap/extension-link';
@@ -49,6 +52,139 @@ import {
   sanitizeHtml,
   toWebviewMediaUrl,
 } from '@/utils/content';
+import { findTextMatches, type TextMatchRange } from '@/utils/editorTools';
+
+interface SearchPluginState {
+  query: string;
+  caseSensitive: boolean;
+  activeIndex: number;
+  matches: TextMatchRange[];
+  decorations: DecorationSet;
+}
+
+const searchPluginKey = new PluginKey<SearchPluginState>('mynoteSearchHighlight');
+
+function computeProseMirrorMatches(
+  doc: PMNode,
+  query: string,
+  caseSensitive: boolean,
+): TextMatchRange[] {
+  if (!query) return [];
+  const matches: TextMatchRange[] = [];
+
+  doc.descendants((node, pos) => {
+    if (!node.isTextblock) return true;
+
+    let runText = '';
+    let posMap: number[] = [];
+
+    const flushRun = () => {
+      if (!runText) return;
+      const found = findTextMatches(runText, query, caseSensitive);
+      for (const m of found) {
+        matches.push({
+          from: posMap[m.from],
+          to: posMap[m.to - 1] + 1,
+        });
+      }
+      runText = '';
+      posMap = [];
+    };
+
+    node.forEach((child, offset) => {
+      if (child.isText && child.text) {
+        const startPos = pos + 1 + offset;
+        for (let i = 0; i < child.text.length; i += 1) {
+          posMap.push(startPos + i);
+        }
+        runText += child.text;
+      } else {
+        flushRun();
+      }
+    });
+    flushRun();
+
+    return false;
+  });
+
+  return matches;
+}
+
+function buildSearchState(
+  doc: PMNode,
+  query: string,
+  caseSensitive: boolean,
+  requestedIndex: number,
+): SearchPluginState {
+  const matches = computeProseMirrorMatches(doc, query, caseSensitive);
+  const activeIndex =
+    matches.length > 0
+      ? ((requestedIndex % matches.length) + matches.length) % matches.length
+      : 0;
+
+  if (matches.length === 0) {
+    return {
+      query,
+      caseSensitive,
+      activeIndex,
+      matches,
+      decorations: DecorationSet.empty,
+    };
+  }
+
+  const decorations = matches.map((m, idx) =>
+    Decoration.inline(m.from, m.to, {
+      class:
+        idx === activeIndex
+          ? 'mynote-find-match mynote-find-match-active'
+          : 'mynote-find-match',
+    }),
+  );
+
+  return {
+    query,
+    caseSensitive,
+    activeIndex,
+    matches,
+    decorations: DecorationSet.create(doc, decorations),
+  };
+}
+
+const SearchHighlightExtension = Extension.create({
+  name: 'searchHighlight',
+  addProseMirrorPlugins() {
+    return [
+      new Plugin<SearchPluginState>({
+        key: searchPluginKey,
+        state: {
+          init: (_, state) => buildSearchState(state.doc, '', false, 0),
+          apply: (tr, prev) => {
+            const meta = tr.getMeta(searchPluginKey) as
+              | Partial<Pick<SearchPluginState, 'query' | 'caseSensitive' | 'activeIndex'>>
+              | undefined;
+            if (!meta && !tr.docChanged) {
+              return prev;
+            }
+            const nextQuery = meta?.query ?? prev.query;
+            const nextCase = meta?.caseSensitive ?? prev.caseSensitive;
+            const nextIndex = meta?.activeIndex ?? prev.activeIndex;
+            if (!nextQuery) {
+              return prev.query === '' && !meta
+                ? prev
+                : buildSearchState(tr.doc, '', nextCase, 0);
+            }
+            return buildSearchState(tr.doc, nextQuery, nextCase, nextIndex);
+          },
+        },
+        props: {
+          decorations(state) {
+            return searchPluginKey.getState(state)?.decorations ?? DecorationSet.empty;
+          },
+        },
+      }),
+    ];
+  },
+});
 
 const props = defineProps<{
   modelValue: string;
@@ -63,7 +199,10 @@ const emit = defineEmits<{
   requestAttachment: [];
   attachFiles: [files: File[]];
   previewImage: [src: string, alt: string];
+  searchStats: [total: number, activeIndex: number];
 }>();
+
+const scrollContainerEl = ref<HTMLDivElement | null>(null);
 
 function prepareHtmlForEditor(html: string): string {
   return resolveMediaUrlsForWebview(sanitizeHtml(html));
@@ -106,6 +245,7 @@ const editor = useEditor({
     TableHeader,
     TableCell,
     Image,
+    SearchHighlightExtension,
   ],
   editorProps: {
     transformPastedHTML: (html) => cleanPastedHtml(html),
@@ -168,6 +308,10 @@ const editor = useEditor({
   },
   onUpdate: ({ editor: ed }) => {
     emit('update:modelValue', normalizeMediaUrlsForStorage(ed.getHTML()));
+    const st = searchPluginKey.getState(ed.state);
+    if (st && st.query) {
+      emit('searchStats', st.matches.length, st.activeIndex);
+    }
   },
 });
 
@@ -233,13 +377,132 @@ function insertImage(url: string, alt = '') {
     .run();
 }
 
+function scrollActiveMatchIntoView() {
+  requestAnimationFrame(() => {
+    const activeEl = scrollContainerEl.value?.querySelector('.mynote-find-match-active');
+    if (activeEl instanceof HTMLElement) {
+      activeEl.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    }
+  });
+}
+
+function getSearchResult(): { total: number; activeIndex: number } {
+  if (!editor.value) return { total: 0, activeIndex: 0 };
+  const st = searchPluginKey.getState(editor.value.state);
+  return {
+    total: st?.matches.length ?? 0,
+    activeIndex: st?.activeIndex ?? 0,
+  };
+}
+
+function setSearch(
+  query: string,
+  caseSensitive: boolean,
+  activeIndex = 0,
+): { total: number; activeIndex: number } {
+  if (!editor.value) return { total: 0, activeIndex: 0 };
+  const { view } = editor.value;
+  view.dispatch(
+    view.state.tr.setMeta(searchPluginKey, {
+      query,
+      caseSensitive,
+      activeIndex,
+    }),
+  );
+  const res = getSearchResult();
+  if (res.total > 0) {
+    scrollActiveMatchIntoView();
+  }
+  return res;
+}
+
+function stepSearch(delta: 1 | -1): { total: number; activeIndex: number } {
+  if (!editor.value) return { total: 0, activeIndex: 0 };
+  const st = searchPluginKey.getState(editor.value.state);
+  if (!st || st.matches.length === 0) {
+    return { total: 0, activeIndex: 0 };
+  }
+  const nextIndex = st.activeIndex + delta;
+  const { view } = editor.value;
+  view.dispatch(
+    view.state.tr.setMeta(searchPluginKey, {
+      activeIndex: nextIndex,
+    }),
+  );
+  const res = getSearchResult();
+  scrollActiveMatchIntoView();
+  return res;
+}
+
+function replaceCurrent(
+  replacement: string,
+): { total: number; activeIndex: number; replaced: number } {
+  if (!editor.value || props.editable === false) {
+    return { ...getSearchResult(), replaced: 0 };
+  }
+  const { view } = editor.value;
+  const st = searchPluginKey.getState(view.state);
+  if (!st || st.matches.length === 0) {
+    return { total: 0, activeIndex: 0, replaced: 0 };
+  }
+  const current = st.matches[st.activeIndex];
+  if (!current) {
+    return { ...getSearchResult(), replaced: 0 };
+  }
+  view.dispatch(view.state.tr.insertText(replacement, current.from, current.to));
+  const res = getSearchResult();
+  if (res.total > 0) {
+    scrollActiveMatchIntoView();
+  }
+  return { ...res, replaced: 1 };
+}
+
+function replaceAll(
+  replacement: string,
+): { total: number; activeIndex: number; replaced: number } {
+  if (!editor.value || props.editable === false) {
+    return { ...getSearchResult(), replaced: 0 };
+  }
+  const { view } = editor.value;
+  const st = searchPluginKey.getState(view.state);
+  if (!st || st.matches.length === 0) {
+    return { total: 0, activeIndex: 0, replaced: 0 };
+  }
+  const count = st.matches.length;
+  const tr = view.state.tr;
+  for (let i = st.matches.length - 1; i >= 0; i -= 1) {
+    const m = st.matches[i];
+    tr.insertText(replacement, m.from, m.to);
+  }
+  view.dispatch(tr);
+  return { ...getSearchResult(), replaced: count };
+}
+
+function scrollToHeading(domIndex: number) {
+  const headings = scrollContainerEl.value?.querySelectorAll(
+    '.ProseMirror h1, .ProseMirror h2, .ProseMirror h3',
+  );
+  const target = headings?.[domIndex];
+  if (target instanceof HTMLElement) {
+    target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+}
+
 function btnClass(active: boolean) {
   return active
     ? 'bg-indigo-100 dark:bg-indigo-900/60 text-indigo-700 dark:text-indigo-300'
     : 'text-neutral-600 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800';
 }
 
-defineExpose({ setLink, insertImage });
+defineExpose({
+  setLink,
+  insertImage,
+  setSearch,
+  stepSearch,
+  replaceCurrent,
+  replaceAll,
+  scrollToHeading,
+});
 </script>
 
 <template>
@@ -448,7 +711,7 @@ defineExpose({ setLink, insertImage });
     </div>
 
     <!-- Scrollable Writing Area -->
-    <div class="flex-1 min-h-0 overflow-y-auto px-10 py-5 tiptap-editor">
+    <div ref="scrollContainerEl" class="flex-1 min-h-0 overflow-y-auto px-10 py-5 tiptap-editor">
       <div class="max-w-4xl">
         <EditorContent :editor="editor" />
       </div>

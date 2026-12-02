@@ -425,6 +425,142 @@ export const useNotesStore = defineStore('notes', () => {
     refreshSyncPending();
   }
 
+  async function refreshActiveSearch() {
+    const trimmed = searchQuery.value.trim();
+    if (!trimmed) {
+      searchHits.value = [];
+      return;
+    }
+    searchHits.value = await api.searchNotes(trimmed, {
+      includeTrashed: activeView.value.kind === 'trash',
+      notebookId:
+        activeView.value.kind === 'notebook' ? activeView.value.id : null,
+      limit: 100,
+    });
+  }
+
+  async function reconcileActiveNoteAfterBatch(
+    affectedIds: Set<string>,
+    forceReselectIfAffected = false,
+  ) {
+    const currentId = activeNote.value?.id;
+    const nextFallbackId = searchQuery.value.trim()
+      ? searchHits.value[0]?.noteId
+      : notes.value[0]?.id;
+
+    if (!currentId) {
+      if (nextFallbackId) {
+        await setActiveNoteAndLoad(await api.getNote(nextFallbackId));
+      }
+      return;
+    }
+
+    const stillVisible = searchQuery.value.trim()
+      ? searchHits.value.some((h) => h.noteId === currentId)
+      : notes.value.some((n) => n.id === currentId);
+
+    if (!stillVisible || (forceReselectIfAffected && affectedIds.has(currentId))) {
+      await setActiveNoteAndLoad(
+        nextFallbackId ? await api.getNote(nextFallbackId) : null,
+      );
+      return;
+    }
+
+    if (affectedIds.has(currentId)) {
+      activeNote.value = await api.getNote(currentId);
+    }
+  }
+
+  async function batchMoveNotesToNotebook(
+    noteIds: string[],
+    notebookId: string | null,
+  ): Promise<number> {
+    const uniqueIds = Array.from(new Set(noteIds));
+    if (uniqueIds.length === 0) return 0;
+    await flushPendingSave();
+    for (const id of uniqueIds) {
+      await api.updateNote({ id, notebookId });
+    }
+    await Promise.all([refreshNoteList(), refreshMetadata(), refreshActiveSearch()]);
+    await reconcileActiveNoteAfterBatch(new Set(uniqueIds), false);
+    refreshSyncPending();
+    return uniqueIds.length;
+  }
+
+  async function batchAddTagToNotes(
+    noteIds: string[],
+    rawTagName: string,
+  ): Promise<{ count: number; tagName: string }> {
+    const uniqueIds = Array.from(new Set(noteIds));
+    const trimmed = rawTagName.trim().replace(/^#/, '');
+    if (uniqueIds.length === 0 || !trimmed) {
+      return { count: 0, tagName: trimmed };
+    }
+    await flushPendingSave();
+
+    let tag = tags.value.find(
+      (t) => t.name.toLowerCase() === trimmed.toLowerCase(),
+    );
+    if (!tag) {
+      tag = await createTag(trimmed);
+    }
+
+    let updatedCount = 0;
+    for (const id of uniqueIds) {
+      const note = await api.getNote(id);
+      const nextTagIds = new Set(note.tags.map((t) => t.id));
+      if (!nextTagIds.has(tag.id)) {
+        nextTagIds.add(tag.id);
+        await api.setNoteTags(id, Array.from(nextTagIds));
+      }
+      updatedCount += 1;
+    }
+
+    await Promise.all([refreshMetadata(), refreshNoteList(), refreshActiveSearch()]);
+    await reconcileActiveNoteAfterBatch(new Set(uniqueIds), false);
+    refreshSyncPending();
+    return { count: updatedCount, tagName: tag.name };
+  }
+
+  async function batchTrashNotes(noteIds: string[]): Promise<number> {
+    const uniqueIds = Array.from(new Set(noteIds));
+    if (uniqueIds.length === 0) return 0;
+    await flushPendingSave();
+    for (const id of uniqueIds) {
+      await api.trashNote(id);
+    }
+    await Promise.all([refreshNoteList(), refreshMetadata(), refreshActiveSearch()]);
+    await reconcileActiveNoteAfterBatch(new Set(uniqueIds), true);
+    refreshSyncPending();
+    return uniqueIds.length;
+  }
+
+  async function batchRestoreNotes(noteIds: string[]): Promise<number> {
+    const uniqueIds = Array.from(new Set(noteIds));
+    if (uniqueIds.length === 0) return 0;
+    await flushPendingSave();
+    for (const id of uniqueIds) {
+      await api.restoreNote(id);
+    }
+    await Promise.all([refreshNoteList(), refreshMetadata(), refreshActiveSearch()]);
+    await reconcileActiveNoteAfterBatch(new Set(uniqueIds), true);
+    refreshSyncPending();
+    return uniqueIds.length;
+  }
+
+  async function batchDeleteNotesPermanently(noteIds: string[]): Promise<number> {
+    const uniqueIds = Array.from(new Set(noteIds));
+    if (uniqueIds.length === 0) return 0;
+    await flushPendingSave();
+    for (const id of uniqueIds) {
+      await api.deleteNotePermanently(id);
+    }
+    await Promise.all([refreshNoteList(), refreshMetadata(), refreshActiveSearch()]);
+    await reconcileActiveNoteAfterBatch(new Set(uniqueIds), true);
+    refreshSyncPending();
+    return uniqueIds.length;
+  }
+
   async function createNotebook(name: string, parentId: string | null = null) {
     const created = await api.createNotebook({ name, parentId });
     await refreshMetadata();
@@ -869,6 +1005,11 @@ export const useNotesStore = defineStore('notes', () => {
     trashActiveNote,
     restoreActiveNote,
     deleteActiveNotePermanently,
+    batchMoveNotesToNotebook,
+    batchAddTagToNotes,
+    batchTrashNotes,
+    batchRestoreNotes,
+    batchDeleteNotesPermanently,
     createNotebook,
     renameNotebook,
     deleteNotebook,

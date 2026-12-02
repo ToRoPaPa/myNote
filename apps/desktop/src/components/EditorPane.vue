@@ -1,17 +1,29 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import {
+  computed,
+  defineAsyncComponent,
+  nextTick,
+  onBeforeUnmount,
+  onMounted,
+  ref,
+  watch,
+} from 'vue';
 import { open as openFileDialog } from '@tauri-apps/plugin-dialog';
 import { open as openExternalUrl } from '@tauri-apps/plugin-shell';
 import type { AttachmentWithUrl, EditorMode, NoteRevision } from '@mynote/shared';
 import {
+  CaseSensitive,
   Check,
   ChevronDown,
+  ChevronRight,
+  ChevronUp,
   Columns2,
   Download,
   ExternalLink,
   Folder,
   History,
   Inbox,
+  ListTree,
   Maximize2,
   Minimize2,
   PanelLeft,
@@ -19,6 +31,7 @@ import {
   PinOff,
   Plus,
   RotateCcw,
+  Search,
   Trash2,
   X,
 } from 'lucide-vue-next';
@@ -30,6 +43,12 @@ import {
   resolveMediaUrlsForWebview,
   sanitizeHtml,
 } from '@/utils/content';
+import {
+  extractHeadingsFromHtml,
+  findHtmlHeadingLine,
+  findMarkdownHeadingLine,
+  type HeadingOutlineItem,
+} from '@/utils/editorTools';
 import { exportNoteToFile } from '@/utils/io';
 import WysiwygEditor from './WysiwygEditor.vue';
 import RevisionModal from './RevisionModal.vue';
@@ -46,10 +65,37 @@ const emit = defineEmits<{
 const notesStore = useNotesStore();
 const uiStore = useUiStore();
 
+interface SourceEditorExpose {
+  setSearch: (
+    query: string,
+    caseSensitive: boolean,
+    activeIndex?: number,
+  ) => { total: number; activeIndex: number };
+  stepSearch: (delta: 1 | -1) => { total: number; activeIndex: number };
+  replaceCurrent: (
+    replacement: string,
+  ) => { total: number; activeIndex: number; replaced: number };
+  replaceAll: (
+    replacement: string,
+  ) => { total: number; activeIndex: number; replaced: number };
+  scrollToLine: (lineNumber: number) => void;
+}
+
 const wysiwygRef = ref<InstanceType<typeof WysiwygEditor> | null>(null);
+const sourceEditorRef = ref<SourceEditorExpose | null>(null);
+const htmlPreviewEl = ref<HTMLDivElement | null>(null);
+const findInputEl = ref<HTMLInputElement | null>(null);
 const modeVersion = ref(0);
 const sourceDraft = ref('');
 const htmlSplitPreview = ref(true);
+
+const findOpen = ref(false);
+const replaceExpanded = ref(false);
+const findQuery = ref('');
+const replaceText = ref('');
+const findCaseSensitive = ref(false);
+const findTotal = ref(0);
+const findActiveIndex = ref(0);
 
 const newTagInput = ref('');
 const showTagDropdown = ref(false);
@@ -108,6 +154,131 @@ const sanitizedHtmlPreview = computed(() =>
     ),
   ),
 );
+
+const outlineHeadings = computed<HeadingOutlineItem[]>(() =>
+  extractHeadingsFromHtml(notesStore.activeNote?.contentHtml ?? ''),
+);
+
+function getActiveSearchTarget() {
+  return currentMode.value === 'wysiwyg' ? wysiwygRef.value : sourceEditorRef.value;
+}
+
+function applySearchStats(res?: { total: number; activeIndex: number }) {
+  findTotal.value = res?.total ?? 0;
+  findActiveIndex.value = res?.activeIndex ?? 0;
+}
+
+function syncSearch(resetIndex = false) {
+  if (!findOpen.value || !notesStore.activeNote) {
+    wysiwygRef.value?.setSearch('', findCaseSensitive.value, 0);
+    sourceEditorRef.value?.setSearch('', findCaseSensitive.value, 0);
+    findTotal.value = 0;
+    findActiveIndex.value = 0;
+    return;
+  }
+  const target = getActiveSearchTarget();
+  if (!target) {
+    findTotal.value = 0;
+    findActiveIndex.value = 0;
+    return;
+  }
+  const res = target.setSearch(
+    findQuery.value,
+    findCaseSensitive.value,
+    resetIndex ? 0 : findActiveIndex.value,
+  );
+  applySearchStats(res);
+}
+
+function stepFind(delta: 1 | -1) {
+  const target = getActiveSearchTarget();
+  if (!target) return;
+  applySearchStats(target.stepSearch(delta));
+}
+
+function handleReplaceCurrent() {
+  if (notesStore.activeNote?.isTrashed) return;
+  const target = getActiveSearchTarget();
+  if (!target || !findQuery.value) return;
+  const res = target.replaceCurrent(replaceText.value);
+  applySearchStats(res);
+}
+
+function handleReplaceAll() {
+  if (notesStore.activeNote?.isTrashed) return;
+  const target = getActiveSearchTarget();
+  if (!target || !findQuery.value) return;
+  const res = target.replaceAll(replaceText.value);
+  applySearchStats(res);
+  if (res.replaced > 0) {
+    uiStore.showToast(`已取代 ${res.replaced} 處`, 'success');
+  } else {
+    uiStore.showToast('沒有符合的項目可取代');
+  }
+}
+
+async function openFind(withReplace = false) {
+  if (!notesStore.activeNote) return;
+  findOpen.value = true;
+  if (withReplace && !notesStore.activeNote.isTrashed) {
+    replaceExpanded.value = true;
+  }
+  await nextTick();
+  findInputEl.value?.focus();
+  findInputEl.value?.select();
+  syncSearch(false);
+}
+
+function closeFind() {
+  findOpen.value = false;
+  wysiwygRef.value?.setSearch('', findCaseSensitive.value, 0);
+  sourceEditorRef.value?.setSearch('', findCaseSensitive.value, 0);
+  findTotal.value = 0;
+  findActiveIndex.value = 0;
+}
+
+function handleJumpToHeading(item: HeadingOutlineItem) {
+  if (!notesStore.activeNote) return;
+  if (currentMode.value === 'wysiwyg') {
+    wysiwygRef.value?.scrollToHeading(item.domIndex);
+    return;
+  }
+  if (currentMode.value === 'markdown') {
+    const line = findMarkdownHeadingLine(sourceDraft.value, item);
+    if (line) {
+      sourceEditorRef.value?.scrollToLine(line);
+    }
+    return;
+  }
+  const line = findHtmlHeadingLine(sourceDraft.value, item);
+  if (line) {
+    sourceEditorRef.value?.scrollToLine(line);
+  }
+  if (htmlSplitPreview.value && htmlPreviewEl.value) {
+    const headings = htmlPreviewEl.value.querySelectorAll('h1, h2, h3');
+    const el = headings[item.domIndex];
+    if (el instanceof HTMLElement) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  }
+}
+
+watch([findQuery, findCaseSensitive], () => {
+  if (findOpen.value) {
+    syncSearch(true);
+  }
+});
+
+watch(
+  [() => notesStore.activeNote?.id, currentMode, sourceEditorRef, wysiwygRef],
+  async () => {
+    if (!findOpen.value) return;
+    await nextTick();
+    syncSearch(true);
+  },
+);
+
+defineExpose({ openFind, closeFind });
 
 const availableTagsToAdd = computed(() => {
   if (!notesStore.activeNote) return [];
@@ -469,6 +640,34 @@ async function openSourceUrl(url: string) {
         </span>
 
         <button
+          type="button"
+          class="rounded-lg p-1.5 transition cursor-pointer"
+          :class="
+            findOpen
+              ? 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400'
+              : 'text-neutral-500 hover:bg-neutral-100 dark:hover:bg-neutral-800'
+          "
+          title="筆記內尋找／取代 (Ctrl+F)"
+          @click="findOpen ? closeFind() : openFind(false)"
+        >
+          <Search class="h-4 w-4" />
+        </button>
+
+        <button
+          type="button"
+          class="rounded-lg p-1.5 transition cursor-pointer"
+          :class="
+            uiStore.outlineOpen
+              ? 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400'
+              : 'text-neutral-500 hover:bg-neutral-100 dark:hover:bg-neutral-800'
+          "
+          title="切換右側大綱目錄"
+          @click="uiStore.toggleOutline()"
+        >
+          <ListTree class="h-4 w-4" />
+        </button>
+
+        <button
           v-if="currentMode === 'html'"
           type="button"
           class="rounded-lg p-1.5 transition cursor-pointer"
@@ -660,61 +859,251 @@ async function openSourceUrl(url: string) {
         </div>
       </div>
 
-      <!-- Editor Area -->
-      <div class="flex-1 min-h-0 flex">
-        <WysiwygEditor
-          v-if="currentMode === 'wysiwyg'"
-          ref="wysiwygRef"
-          :model-value="notesStore.activeNote.contentHtml"
-          :note-key="noteKey"
-          :editable="!notesStore.activeNote.isTrashed"
-          @update:model-value="onWysiwygChange"
-          @markdown-pasted="uiStore.showToast('已自動轉換貼上的 Markdown', 'success')"
-          @request-link="
-            (href) =>
-              emit('requestLink', href, (nextHref) => wysiwygRef?.setLink(nextHref))
-          "
-          @request-attachment="handlePickAttachment"
-          @attach-files="handleAttachFiles"
-          @preview-image="openPreviewImage"
-        />
-
-        <SourceEditor
-          v-else-if="currentMode === 'markdown'"
-          :model-value="sourceDraft"
-          language="markdown"
-          :dark="uiStore.isDark"
-          :read-only="notesStore.activeNote.isTrashed"
-          @update:model-value="onSourceChange"
-        />
-
-        <div v-else class="flex-1 min-h-0 flex">
-          <div
-            class="min-w-0 h-full"
-            :class="
-              htmlSplitPreview
-                ? 'w-1/2 border-r border-neutral-200 dark:border-neutral-800'
-                : 'w-full'
-            "
+      <!-- In-Note Find & Replace Bar -->
+      <div
+        v-if="findOpen"
+        class="border-b border-neutral-200 dark:border-neutral-800 bg-neutral-50/90 dark:bg-neutral-900/80 px-4 py-2 space-y-1.5 text-xs shrink-0"
+      >
+        <div class="flex flex-wrap items-center gap-1.5">
+          <button
+            v-if="!notesStore.activeNote.isTrashed"
+            type="button"
+            class="rounded-md p-1 text-neutral-500 hover:bg-neutral-200/70 dark:hover:bg-neutral-800 transition cursor-pointer"
+            :title="replaceExpanded ? '收合取代列' : '展開取代列 (Ctrl+H)'"
+            @click="replaceExpanded = !replaceExpanded"
           >
-            <SourceEditor
-              :model-value="sourceDraft"
-              language="html"
-              :dark="uiStore.isDark"
-              :read-only="notesStore.activeNote.isTrashed"
-              @update:model-value="onSourceChange"
+            <ChevronDown v-if="replaceExpanded" class="h-3.5 w-3.5" />
+            <ChevronRight v-else class="h-3.5 w-3.5" />
+          </button>
+
+          <div class="relative flex-1 min-w-44 max-w-sm flex items-center">
+            <Search class="h-3.5 w-3.5 text-neutral-400 absolute left-2.5 pointer-events-none" />
+            <input
+              ref="findInputEl"
+              v-model="findQuery"
+              type="text"
+              placeholder="在筆記中尋找…"
+              class="w-full rounded-lg border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-950 pl-8 pr-3 py-1 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              @keydown.enter.exact.prevent="stepFind(1)"
+              @keydown.enter.shift.prevent="stepFind(-1)"
+              @keydown.escape.prevent="closeFind()"
             />
           </div>
-          <div
-            v-if="htmlSplitPreview"
-            class="w-1/2 min-w-0 h-full overflow-y-auto px-6 py-5 tiptap-editor bg-neutral-50/40 dark:bg-neutral-900/30"
+
+          <span class="min-w-12 text-center text-[11px] tabular-nums text-neutral-500 dark:text-neutral-400">
+            {{ findTotal > 0 ? `${findActiveIndex + 1} / ${findTotal}` : findQuery ? '0 / 0' : '' }}
+          </span>
+
+          <button
+            type="button"
+            class="rounded-md p-1 transition cursor-pointer border"
+            :class="
+              findCaseSensitive
+                ? 'border-indigo-500 bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-300'
+                : 'border-transparent text-neutral-500 hover:bg-neutral-200/70 dark:hover:bg-neutral-800'
+            "
+            title="區分大小寫"
+            @click="findCaseSensitive = !findCaseSensitive"
           >
-            <div class="text-[11px] font-medium text-neutral-400 mb-3">
-              HTML 即時預覽（已過濾不安全語法）
+            <CaseSensitive class="h-3.5 w-3.5" />
+          </button>
+
+          <button
+            type="button"
+            :disabled="findTotal === 0"
+            class="rounded-md p-1 text-neutral-600 dark:text-neutral-300 hover:bg-neutral-200/70 dark:hover:bg-neutral-800 disabled:opacity-35 cursor-pointer"
+            title="上一個 (Shift+Enter)"
+            @click="stepFind(-1)"
+          >
+            <ChevronUp class="h-3.5 w-3.5" />
+          </button>
+
+          <button
+            type="button"
+            :disabled="findTotal === 0"
+            class="rounded-md p-1 text-neutral-600 dark:text-neutral-300 hover:bg-neutral-200/70 dark:hover:bg-neutral-800 disabled:opacity-35 cursor-pointer"
+            title="下一個 (Enter)"
+            @click="stepFind(1)"
+          >
+            <ChevronDown class="h-3.5 w-3.5" />
+          </button>
+
+          <button
+            type="button"
+            class="rounded-md p-1 text-neutral-500 hover:bg-neutral-200/70 dark:hover:bg-neutral-800 hover:text-neutral-800 dark:hover:text-neutral-200 cursor-pointer"
+            title="關閉尋找列 (Esc)"
+            @click="closeFind()"
+          >
+            <X class="h-3.5 w-3.5" />
+          </button>
+        </div>
+
+        <div
+          v-if="replaceExpanded && !notesStore.activeNote.isTrashed"
+          class="flex flex-wrap items-center gap-1.5 pl-6"
+        >
+          <input
+            v-model="replaceText"
+            type="text"
+            placeholder="取代為…"
+            class="flex-1 min-w-44 max-w-sm rounded-lg border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-950 px-2.5 py-1 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            @keydown.enter.exact.prevent="handleReplaceCurrent()"
+            @keydown.escape.prevent="closeFind()"
+          />
+          <button
+            type="button"
+            :disabled="!findQuery || findTotal === 0"
+            class="rounded-lg border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-900 hover:bg-neutral-100 dark:hover:bg-neutral-800 px-2.5 py-1 text-[11px] font-medium disabled:opacity-40 cursor-pointer"
+            @click="handleReplaceCurrent()"
+          >
+            取代
+          </button>
+          <button
+            type="button"
+            :disabled="!findQuery || findTotal === 0"
+            class="rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white px-2.5 py-1 text-[11px] font-medium disabled:opacity-40 cursor-pointer"
+            @click="handleReplaceAll()"
+          >
+            全部取代
+          </button>
+        </div>
+      </div>
+
+      <!-- Editor Area -->
+      <div class="flex-1 min-h-0 flex">
+        <div class="flex-1 min-w-0 min-h-0 flex">
+          <WysiwygEditor
+            v-if="currentMode === 'wysiwyg'"
+            ref="wysiwygRef"
+            :model-value="notesStore.activeNote.contentHtml"
+            :note-key="noteKey"
+            :editable="!notesStore.activeNote.isTrashed"
+            @update:model-value="onWysiwygChange"
+            @markdown-pasted="uiStore.showToast('已自動轉換貼上的 Markdown', 'success')"
+            @request-link="
+              (href) =>
+                emit('requestLink', href, (nextHref) => wysiwygRef?.setLink(nextHref))
+            "
+            @request-attachment="handlePickAttachment"
+            @attach-files="handleAttachFiles"
+            @preview-image="openPreviewImage"
+            @search-stats="
+              (total, idx) => {
+                findTotal = total;
+                findActiveIndex = idx;
+              }
+            "
+          />
+
+          <SourceEditor
+            v-else-if="currentMode === 'markdown'"
+            ref="sourceEditorRef"
+            :model-value="sourceDraft"
+            language="markdown"
+            :dark="uiStore.isDark"
+            :read-only="notesStore.activeNote.isTrashed"
+            @update:model-value="onSourceChange"
+            @search-stats="
+              (total, idx) => {
+                findTotal = total;
+                findActiveIndex = idx;
+              }
+            "
+          />
+
+          <div v-else class="flex-1 min-h-0 flex">
+            <div
+              class="min-w-0 h-full"
+              :class="
+                htmlSplitPreview
+                  ? 'w-1/2 border-r border-neutral-200 dark:border-neutral-800'
+                  : 'w-full'
+              "
+            >
+              <SourceEditor
+                ref="sourceEditorRef"
+                :model-value="sourceDraft"
+                language="html"
+                :dark="uiStore.isDark"
+                :read-only="notesStore.activeNote.isTrashed"
+                @update:model-value="onSourceChange"
+                @search-stats="
+                  (total, idx) => {
+                    findTotal = total;
+                    findActiveIndex = idx;
+                  }
+                "
+              />
             </div>
-            <div class="ProseMirror" v-html="sanitizedHtmlPreview" />
+            <div
+              v-if="htmlSplitPreview"
+              ref="htmlPreviewEl"
+              class="w-1/2 min-w-0 h-full overflow-y-auto px-6 py-5 tiptap-editor bg-neutral-50/40 dark:bg-neutral-900/30"
+            >
+              <div class="text-[11px] font-medium text-neutral-400 mb-3">
+                HTML 即時預覽（已過濾不安全語法）
+              </div>
+              <div class="ProseMirror" v-html="sanitizedHtmlPreview" />
+            </div>
           </div>
         </div>
+
+        <!-- Right Outline Drawer -->
+        <aside
+          v-if="uiStore.outlineOpen"
+          class="w-56 shrink-0 h-full border-l border-neutral-200 dark:border-neutral-800 bg-neutral-50/50 dark:bg-neutral-900/30 flex flex-col"
+        >
+          <div class="flex items-center justify-between px-3 py-2.5 border-b border-neutral-200/70 dark:border-neutral-800">
+            <div class="flex items-center gap-1.5 text-xs font-semibold text-neutral-700 dark:text-neutral-200">
+              <ListTree class="h-3.5 w-3.5 text-indigo-500" />
+              <span>大綱目錄</span>
+              <span
+                v-if="outlineHeadings.length > 0"
+                class="text-[10px] font-normal text-neutral-400 tabular-nums"
+              >
+                ({{ outlineHeadings.length }})
+              </span>
+            </div>
+            <button
+              type="button"
+              class="rounded p-0.5 text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200 cursor-pointer"
+              title="關閉大綱"
+              @click="uiStore.toggleOutline()"
+            >
+              <X class="h-3.5 w-3.5" />
+            </button>
+          </div>
+
+          <div
+            v-if="outlineHeadings.length === 0"
+            class="flex-1 flex flex-col items-center justify-center p-4 text-center text-[11px] text-neutral-400 space-y-1"
+          >
+            <p class="font-medium text-neutral-500 dark:text-neutral-400">
+              這篇筆記目前沒有標題
+            </p>
+            <p>使用 H1–H3 標題即可自動產生目錄</p>
+          </div>
+
+          <nav v-else class="flex-1 min-h-0 overflow-y-auto p-2 space-y-0.5 text-xs">
+            <button
+              v-for="item in outlineHeadings"
+              :key="`${item.domIndex}-${item.text}`"
+              type="button"
+              class="w-full text-left rounded-lg py-1.5 pr-2 text-neutral-600 dark:text-neutral-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/50 hover:text-indigo-700 dark:hover:text-indigo-300 transition truncate cursor-pointer"
+              :class="[
+                item.level === 1
+                  ? 'pl-2.5 font-semibold text-neutral-800 dark:text-neutral-100'
+                  : item.level === 2
+                    ? 'pl-5'
+                    : 'pl-7 text-[11px] text-neutral-500 dark:text-neutral-400',
+              ]"
+              :title="item.text"
+              @click="handleJumpToHeading(item)"
+            >
+              {{ item.text }}
+            </button>
+          </nav>
+        </aside>
       </div>
 
       <AttachmentBar

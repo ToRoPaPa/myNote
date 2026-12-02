@@ -373,6 +373,14 @@ async function handleDisableLock() {
                 <kbd class="font-mono">Ctrl/Cmd + K</kbd>
               </div>
               <div class="flex justify-between rounded-lg bg-neutral-50 dark:bg-neutral-800/60 px-2.5 py-1.5">
+                <span>筆記內尋找</span>
+                <kbd class="font-mono">Ctrl/Cmd + F</kbd>
+              </div>
+              <div class="flex justify-between rounded-lg bg-neutral-50 dark:bg-neutral-800/60 px-2.5 py-1.5">
+                <span>筆記內取代</span>
+                <kbd class="font-mono">Ctrl/Cmd + H</kbd>
+              </div>
+              <div class="flex justify-between rounded-lg bg-neutral-50 dark:bg-neutral-800/60 px-2.5 py-1.5">
                 <span>擷取網頁</span>
                 <kbd class="font-mono">Ctrl/Cmd + Shift + L</kbd>
               </div>

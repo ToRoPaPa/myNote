@@ -4,15 +4,25 @@ import {
   ArrowDownWideNarrow,
   ArrowUpNarrowWide,
   Check,
+  CheckSquare,
   ChevronDown,
+  FolderInput,
+  Inbox,
   Pin,
+  RotateCcw,
   Search,
+  Tag,
+  Trash2,
   X,
 } from 'lucide-vue-next';
 import type { NoteListItem, SearchHit } from '@mynote/shared';
 import { useNotesStore } from '@/stores/notes';
 import { useUiStore, type NoteSortField } from '@/stores/ui';
 import { formatRelativeTimeZh, sanitizeSnippet } from '@/utils/content';
+
+const emit = defineEmits<{
+  requestBatchDeletePermanent: [ids: string[], onDone: () => void];
+}>();
 
 const ITEM_HEIGHT = 92;
 const OVERSCAN = 6;
@@ -30,8 +40,18 @@ const searchInputEl = ref<HTMLInputElement | null>(null);
 const scrollContainerEl = ref<HTMLDivElement | null>(null);
 const sortMenuEl = ref<HTMLDivElement | null>(null);
 const sortMenuOpen = ref(false);
+const batchMoveMenuEl = ref<HTMLDivElement | null>(null);
+const batchTagMenuEl = ref<HTMLDivElement | null>(null);
 const scrollTop = ref(0);
 const viewportHeight = ref(600);
+
+const multiSelectMode = ref(false);
+const selectedIds = ref<Set<string>>(new Set());
+const lastAnchorId = ref<string | null>(null);
+const batchBusy = ref(false);
+const batchMoveMenuOpen = ref(false);
+const batchTagMenuOpen = ref(false);
+const batchTagInput = ref('');
 
 const isSearchActive = computed(() => notesStore.searchQuery.trim().length > 0);
 
@@ -84,6 +104,16 @@ const rows = computed<RowEntry[]>(() => {
 });
 
 const totalHeight = computed(() => rows.value.length * ITEM_HEIGHT);
+const selectedCount = computed(() => selectedIds.value.size);
+const allSelected = computed(
+  () => rows.value.length > 0 && selectedIds.value.size === rows.value.length,
+);
+
+const filteredBatchTags = computed(() => {
+  const q = batchTagInput.value.trim().toLowerCase();
+  if (!q) return notesStore.tags;
+  return notesStore.tags.filter((t) => t.name.toLowerCase().includes(q));
+});
 
 const visibleWindow = computed(() => {
   const start = Math.max(0, Math.floor(scrollTop.value / ITEM_HEIGHT) - OVERSCAN);
@@ -102,18 +132,44 @@ function handleScroll() {
 
 let resizeObserver: ResizeObserver | null = null;
 
-function handleOutsideSortClick(event: MouseEvent) {
-  if (
-    sortMenuOpen.value &&
-    sortMenuEl.value &&
-    !sortMenuEl.value.contains(event.target as Node)
-  ) {
+function handleOutsideClick(event: MouseEvent) {
+  const target = event.target as Node;
+  if (sortMenuOpen.value && sortMenuEl.value && !sortMenuEl.value.contains(target)) {
     sortMenuOpen.value = false;
+  }
+  if (
+    batchMoveMenuOpen.value &&
+    batchMoveMenuEl.value &&
+    !batchMoveMenuEl.value.contains(target)
+  ) {
+    batchMoveMenuOpen.value = false;
+  }
+  if (
+    batchTagMenuOpen.value &&
+    batchTagMenuEl.value &&
+    !batchTagMenuEl.value.contains(target)
+  ) {
+    batchTagMenuOpen.value = false;
   }
 }
 
+function handleWindowKeydown(event: KeyboardEvent) {
+  if (event.key !== 'Escape' || !multiSelectMode.value) return;
+  if (batchMoveMenuOpen.value || batchTagMenuOpen.value) {
+    batchMoveMenuOpen.value = false;
+    batchTagMenuOpen.value = false;
+    return;
+  }
+  const activeEl = document.activeElement as HTMLElement | null;
+  if (activeEl?.closest('.ProseMirror, .cm-editor, input, textarea')) {
+    return;
+  }
+  exitMultiSelect();
+}
+
 onMounted(() => {
-  window.addEventListener('mousedown', handleOutsideSortClick);
+  window.addEventListener('mousedown', handleOutsideClick);
+  window.addEventListener('keydown', handleWindowKeydown);
   if (scrollContainerEl.value) {
     viewportHeight.value = scrollContainerEl.value.clientHeight || 600;
     resizeObserver = new ResizeObserver((entries) => {
@@ -126,7 +182,8 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
-  window.removeEventListener('mousedown', handleOutsideSortClick);
+  window.removeEventListener('mousedown', handleOutsideClick);
+  window.removeEventListener('keydown', handleWindowKeydown);
   resizeObserver?.disconnect();
 });
 
@@ -144,6 +201,202 @@ watch(
     }
   },
 );
+
+watch(
+  () => notesStore.activeView,
+  () => {
+    exitMultiSelect();
+  },
+);
+
+watch(rows, (nextRows) => {
+  if (selectedIds.value.size === 0) return;
+  const valid = new Set(nextRows.map((r) => r.id));
+  const pruned = new Set<string>();
+  for (const id of selectedIds.value) {
+    if (valid.has(id)) pruned.add(id);
+  }
+  if (pruned.size !== selectedIds.value.size) {
+    selectedIds.value = pruned;
+  }
+});
+
+function toggleMultiSelectMode() {
+  if (multiSelectMode.value) {
+    exitMultiSelect();
+    return;
+  }
+  multiSelectMode.value = true;
+  batchMoveMenuOpen.value = false;
+  batchTagMenuOpen.value = false;
+  if (
+    notesStore.activeNote &&
+    rows.value.some((r) => r.id === notesStore.activeNote?.id)
+  ) {
+    selectedIds.value = new Set([notesStore.activeNote.id]);
+    lastAnchorId.value = notesStore.activeNote.id;
+  } else {
+    selectedIds.value = new Set();
+    lastAnchorId.value = null;
+  }
+}
+
+function exitMultiSelect() {
+  multiSelectMode.value = false;
+  selectedIds.value = new Set();
+  lastAnchorId.value = null;
+  batchMoveMenuOpen.value = false;
+  batchTagMenuOpen.value = false;
+  batchTagInput.value = '';
+}
+
+function toggleSelectAll() {
+  if (allSelected.value) {
+    selectedIds.value = new Set();
+  } else {
+    selectedIds.value = new Set(rows.value.map((r) => r.id));
+  }
+}
+
+function toggleSelectionId(id: string) {
+  const next = new Set(selectedIds.value);
+  if (next.has(id)) {
+    next.delete(id);
+  } else {
+    next.add(id);
+  }
+  selectedIds.value = next;
+  lastAnchorId.value = id;
+}
+
+function handleRowClick(entry: RowEntry, event: MouseEvent) {
+  if (event.shiftKey && rows.value.length > 0) {
+    const anchor =
+      lastAnchorId.value ?? notesStore.activeNote?.id ?? entry.id;
+    const anchorIdx = rows.value.findIndex((r) => r.id === anchor);
+    const targetIdx = rows.value.findIndex((r) => r.id === entry.id);
+    if (anchorIdx !== -1 && targetIdx !== -1) {
+      const start = Math.min(anchorIdx, targetIdx);
+      const end = Math.max(anchorIdx, targetIdx);
+      const next = new Set(selectedIds.value);
+      for (let i = start; i <= end; i += 1) {
+        next.add(rows.value[i].id);
+      }
+      multiSelectMode.value = true;
+      selectedIds.value = next;
+      return;
+    }
+  }
+
+  if (event.ctrlKey || event.metaKey) {
+    if (!multiSelectMode.value) {
+      const next = new Set<string>();
+      if (
+        notesStore.activeNote &&
+        notesStore.activeNote.id !== entry.id &&
+        rows.value.some((r) => r.id === notesStore.activeNote?.id)
+      ) {
+        next.add(notesStore.activeNote.id);
+      }
+      next.add(entry.id);
+      multiSelectMode.value = true;
+      selectedIds.value = next;
+      lastAnchorId.value = entry.id;
+      return;
+    }
+    toggleSelectionId(entry.id);
+    return;
+  }
+
+  if (multiSelectMode.value) {
+    toggleSelectionId(entry.id);
+    return;
+  }
+
+  lastAnchorId.value = entry.id;
+  void notesStore.selectNote(entry.id);
+}
+
+async function handleBatchMove(notebookId: string | null, label: string) {
+  const ids = Array.from(selectedIds.value);
+  if (ids.length === 0 || batchBusy.value) return;
+  batchBusy.value = true;
+  batchMoveMenuOpen.value = false;
+  try {
+    const count = await notesStore.batchMoveNotesToNotebook(ids, notebookId);
+    uiStore.showToast(`已將 ${count} 篇筆記移至「${label}」`, 'success');
+    exitMultiSelect();
+  } catch (err) {
+    uiStore.showToast(
+      `批次移動失敗：${err instanceof Error ? err.message : String(err)}`,
+      'error',
+    );
+  } finally {
+    batchBusy.value = false;
+  }
+}
+
+async function handleBatchAddTag(rawName: string) {
+  const ids = Array.from(selectedIds.value);
+  const name = rawName.trim().replace(/^#/, '');
+  if (ids.length === 0 || !name || batchBusy.value) return;
+  batchBusy.value = true;
+  batchTagMenuOpen.value = false;
+  try {
+    const res = await notesStore.batchAddTagToNotes(ids, name);
+    batchTagInput.value = '';
+    uiStore.showToast(`已為 ${res.count} 篇筆記加上標籤 #${res.tagName}`, 'success');
+  } catch (err) {
+    uiStore.showToast(
+      `批次加標籤失敗：${err instanceof Error ? err.message : String(err)}`,
+      'error',
+    );
+  } finally {
+    batchBusy.value = false;
+  }
+}
+
+async function handleBatchTrash() {
+  const ids = Array.from(selectedIds.value);
+  if (ids.length === 0 || batchBusy.value) return;
+  batchBusy.value = true;
+  try {
+    const count = await notesStore.batchTrashNotes(ids);
+    uiStore.showToast(`已將 ${count} 篇筆記移至垃圾桶`);
+    exitMultiSelect();
+  } catch (err) {
+    uiStore.showToast(
+      `批次移除失敗：${err instanceof Error ? err.message : String(err)}`,
+      'error',
+    );
+  } finally {
+    batchBusy.value = false;
+  }
+}
+
+async function handleBatchRestore() {
+  const ids = Array.from(selectedIds.value);
+  if (ids.length === 0 || batchBusy.value) return;
+  batchBusy.value = true;
+  try {
+    const count = await notesStore.batchRestoreNotes(ids);
+    uiStore.showToast(`已從垃圾桶還原 ${count} 篇筆記`, 'success');
+    exitMultiSelect();
+  } catch (err) {
+    uiStore.showToast(
+      `批次還原失敗：${err instanceof Error ? err.message : String(err)}`,
+      'error',
+    );
+  } finally {
+    batchBusy.value = false;
+  }
+}
+
+function requestBatchDeletePermanent() {
+  const ids = Array.from(selectedIds.value);
+  if (ids.length === 0 || batchBusy.value) return;
+  emit('requestBatchDeletePermanent', ids, exitMultiSelect);
+}
 
 function focusSearch() {
   searchInputEl.value?.focus();
@@ -188,96 +441,263 @@ defineExpose({ focusSearch });
           </span>
         </div>
 
-        <div
-          v-if="!isSearchActive"
-          ref="sortMenuEl"
-          class="relative flex items-center gap-0.5 shrink-0"
-        >
-          <button
-            type="button"
-            class="inline-flex items-center gap-1 rounded-lg px-1.5 py-1 text-[11px] text-neutral-500 hover:bg-neutral-100 dark:hover:bg-neutral-900 hover:text-neutral-800 dark:hover:text-neutral-200 transition cursor-pointer"
-            title="選擇排序依據"
-            @click="sortMenuOpen = !sortMenuOpen"
+        <div class="flex items-center gap-0.5 shrink-0">
+          <div
+            v-if="!isSearchActive"
+            ref="sortMenuEl"
+            class="relative flex items-center gap-0.5"
           >
-            <span>{{ activeSortLabel }}</span>
-            <ChevronDown class="h-3 w-3" />
-          </button>
+            <button
+              type="button"
+              class="inline-flex items-center gap-1 rounded-lg px-1.5 py-1 text-[11px] text-neutral-500 hover:bg-neutral-100 dark:hover:bg-neutral-900 hover:text-neutral-800 dark:hover:text-neutral-200 transition cursor-pointer"
+              title="選擇排序依據"
+              @click="sortMenuOpen = !sortMenuOpen"
+            >
+              <span>{{ activeSortLabel }}</span>
+              <ChevronDown class="h-3 w-3" />
+            </button>
+
+            <button
+              type="button"
+              class="rounded-lg p-1 text-neutral-500 hover:bg-neutral-100 dark:hover:bg-neutral-900 hover:text-indigo-600 dark:hover:text-indigo-400 transition cursor-pointer"
+              :title="
+                uiStore.noteSortDirection === 'desc'
+                  ? '目前：降序（點擊切換為順序）'
+                  : '目前：順序（點擊切換為降序）'
+              "
+              @click="uiStore.toggleNoteSortDirection()"
+            >
+              <ArrowDownWideNarrow
+                v-if="uiStore.noteSortDirection === 'desc'"
+                class="h-3.5 w-3.5"
+              />
+              <ArrowUpNarrowWide v-else class="h-3.5 w-3.5" />
+            </button>
+
+            <div
+              v-if="sortMenuOpen"
+              class="absolute right-0 top-full mt-1 z-30 w-44 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 shadow-xl p-1.5 text-xs space-y-1"
+            >
+              <div class="px-2 py-1 text-[10px] font-medium text-neutral-400">
+                排序屬性
+              </div>
+              <button
+                v-for="opt in SORT_OPTIONS"
+                :key="opt.field"
+                type="button"
+                class="w-full flex items-center justify-between rounded-lg px-2 py-1.5 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-neutral-700 dark:text-neutral-200 cursor-pointer"
+                @click="
+                  uiStore.setNoteSortField(opt.field);
+                  sortMenuOpen = false;
+                "
+              >
+                <span>{{ opt.label }}</span>
+                <Check
+                  v-if="uiStore.noteSortField === opt.field"
+                  class="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400"
+                />
+              </button>
+
+              <div class="my-1 border-t border-neutral-100 dark:border-neutral-800" />
+              <div class="px-2 py-1 text-[10px] font-medium text-neutral-400">
+                排列方向
+              </div>
+              <button
+                type="button"
+                class="w-full flex items-center justify-between rounded-lg px-2 py-1.5 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-neutral-700 dark:text-neutral-200 cursor-pointer"
+                @click="
+                  uiStore.setNoteSortDirection('desc');
+                  sortMenuOpen = false;
+                "
+              >
+                <span>降序（新→舊 / Z→A）</span>
+                <Check
+                  v-if="uiStore.noteSortDirection === 'desc'"
+                  class="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400"
+                />
+              </button>
+              <button
+                type="button"
+                class="w-full flex items-center justify-between rounded-lg px-2 py-1.5 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-neutral-700 dark:text-neutral-200 cursor-pointer"
+                @click="
+                  uiStore.setNoteSortDirection('asc');
+                  sortMenuOpen = false;
+                "
+              >
+                <span>順序（舊→新 / A→Z）</span>
+                <Check
+                  v-if="uiStore.noteSortDirection === 'asc'"
+                  class="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400"
+                />
+              </button>
+            </div>
+          </div>
 
           <button
+            v-if="rows.length > 0"
             type="button"
-            class="rounded-lg p-1 text-neutral-500 hover:bg-neutral-100 dark:hover:bg-neutral-900 hover:text-indigo-600 dark:hover:text-indigo-400 transition cursor-pointer"
-            :title="
-              uiStore.noteSortDirection === 'desc'
-                ? '目前：降序（點擊切換為順序）'
-                : '目前：順序（點擊切換為降序）'
+            class="rounded-lg p-1 transition cursor-pointer"
+            :class="
+              multiSelectMode
+                ? 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400'
+                : 'text-neutral-500 hover:bg-neutral-100 dark:hover:bg-neutral-900 hover:text-indigo-600 dark:hover:text-indigo-400'
             "
-            @click="uiStore.toggleNoteSortDirection()"
+            title="多選批次操作（或按住 Ctrl/Shift 點擊筆記）"
+            @click="toggleMultiSelectMode()"
           >
-            <ArrowDownWideNarrow
-              v-if="uiStore.noteSortDirection === 'desc'"
-              class="h-3.5 w-3.5"
-            />
-            <ArrowUpNarrowWide v-else class="h-3.5 w-3.5" />
+            <CheckSquare class="h-3.5 w-3.5" />
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Batch Multi-Select Toolbar -->
+    <div
+      v-if="multiSelectMode"
+      class="border-b border-neutral-200 dark:border-neutral-800 bg-indigo-50/60 dark:bg-indigo-950/25 px-3 py-2 space-y-2 text-xs shrink-0"
+    >
+      <div class="flex items-center justify-between gap-2">
+        <span class="font-medium text-indigo-700 dark:text-indigo-300 tabular-nums">
+          已選 {{ selectedCount }} / {{ rows.length }} 篇
+        </span>
+        <div class="flex items-center gap-2 text-[11px]">
+          <button
+            type="button"
+            class="text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
+            @click="toggleSelectAll()"
+          >
+            {{ allSelected ? '取消全選' : '全選' }}
+          </button>
+          <button
+            type="button"
+            class="text-neutral-500 hover:text-neutral-800 dark:hover:text-neutral-200 cursor-pointer"
+            @click="exitMultiSelect()"
+          >
+            完成
+          </button>
+        </div>
+      </div>
+
+      <div v-if="!notesStore.isTrashView" class="flex items-center gap-1.5 flex-wrap">
+        <!-- Batch Move -->
+        <div ref="batchMoveMenuEl" class="relative">
+          <button
+            type="button"
+            :disabled="selectedCount === 0 || batchBusy"
+            class="inline-flex items-center gap-1 rounded-lg border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-900 hover:bg-neutral-100 dark:hover:bg-neutral-800 px-2 py-1 text-[11px] font-medium text-neutral-700 dark:text-neutral-200 disabled:opacity-40 cursor-pointer"
+            @click="
+              batchTagMenuOpen = false;
+              batchMoveMenuOpen = !batchMoveMenuOpen;
+            "
+          >
+            <FolderInput class="h-3 w-3 text-indigo-500" />
+            <span>移動</span>
           </button>
 
           <div
-            v-if="sortMenuOpen"
-            class="absolute right-0 top-full mt-1 z-30 w-44 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 shadow-xl p-1.5 text-xs space-y-1"
+            v-if="batchMoveMenuOpen"
+            class="absolute left-0 top-full mt-1 z-30 w-52 max-h-60 overflow-y-auto rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 shadow-xl p-1 text-xs space-y-0.5"
           >
-            <div class="px-2 py-1 text-[10px] font-medium text-neutral-400">
-              排序屬性
-            </div>
-            <button
-              v-for="opt in SORT_OPTIONS"
-              :key="opt.field"
-              type="button"
-              class="w-full flex items-center justify-between rounded-lg px-2 py-1.5 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-neutral-700 dark:text-neutral-200 cursor-pointer"
-              @click="
-                uiStore.setNoteSortField(opt.field);
-                sortMenuOpen = false;
-              "
-            >
-              <span>{{ opt.label }}</span>
-              <Check
-                v-if="uiStore.noteSortField === opt.field"
-                class="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400"
-              />
-            </button>
-
-            <div class="my-1 border-t border-neutral-100 dark:border-neutral-800" />
-            <div class="px-2 py-1 text-[10px] font-medium text-neutral-400">
-              排列方向
-            </div>
             <button
               type="button"
-              class="w-full flex items-center justify-between rounded-lg px-2 py-1.5 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-neutral-700 dark:text-neutral-200 cursor-pointer"
-              @click="
-                uiStore.setNoteSortDirection('desc');
-                sortMenuOpen = false;
-              "
+              class="w-full flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-left text-neutral-800 dark:text-neutral-100 hover:bg-neutral-100 dark:hover:bg-neutral-800 cursor-pointer"
+              @click="handleBatchMove(null, '未分類')"
             >
-              <span>降序（新→舊 / Z→A）</span>
-              <Check
-                v-if="uiStore.noteSortDirection === 'desc'"
-                class="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400"
-              />
+              <Inbox class="h-3.5 w-3.5 shrink-0 text-neutral-400" />
+              <span class="truncate">未分類</span>
             </button>
             <button
+              v-for="opt in notesStore.flatNotebookOptions"
+              :key="opt.id"
               type="button"
-              class="w-full flex items-center justify-between rounded-lg px-2 py-1.5 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-neutral-700 dark:text-neutral-200 cursor-pointer"
-              @click="
-                uiStore.setNoteSortDirection('asc');
-                sortMenuOpen = false;
-              "
+              class="w-full text-left rounded-lg px-2.5 py-1.5 text-neutral-800 dark:text-neutral-100 hover:bg-neutral-100 dark:hover:bg-neutral-800 truncate cursor-pointer"
+              @click="handleBatchMove(opt.id, opt.label.trim())"
             >
-              <span>順序（舊→新 / A→Z）</span>
-              <Check
-                v-if="uiStore.noteSortDirection === 'asc'"
-                class="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400"
-              />
+              {{ opt.label }}
             </button>
           </div>
         </div>
+
+        <!-- Batch Add Tag -->
+        <div ref="batchTagMenuEl" class="relative">
+          <button
+            type="button"
+            :disabled="selectedCount === 0 || batchBusy"
+            class="inline-flex items-center gap-1 rounded-lg border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-900 hover:bg-neutral-100 dark:hover:bg-neutral-800 px-2 py-1 text-[11px] font-medium text-neutral-700 dark:text-neutral-200 disabled:opacity-40 cursor-pointer"
+            @click="
+              batchMoveMenuOpen = false;
+              batchTagMenuOpen = !batchTagMenuOpen;
+            "
+          >
+            <Tag class="h-3 w-3 text-indigo-500" />
+            <span>加標籤</span>
+          </button>
+
+          <div
+            v-if="batchTagMenuOpen"
+            class="absolute left-0 top-full mt-1 z-30 w-52 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 shadow-xl p-2 text-xs space-y-1.5"
+          >
+            <form class="flex items-center gap-1" @submit.prevent="handleBatchAddTag(batchTagInput)">
+              <input
+                v-model="batchTagInput"
+                type="text"
+                placeholder="輸入新標籤或篩選…"
+                class="flex-1 min-w-0 rounded-lg border border-neutral-300 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-950 px-2 py-1 text-[11px] focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              />
+              <button
+                type="submit"
+                :disabled="!batchTagInput.trim()"
+                class="rounded-lg bg-indigo-600 text-white px-2 py-1 text-[11px] font-medium disabled:opacity-40 cursor-pointer"
+              >
+                套用
+              </button>
+            </form>
+            <div v-if="filteredBatchTags.length > 0" class="max-h-40 overflow-y-auto space-y-0.5 pt-1 border-t border-neutral-100 dark:border-neutral-800">
+              <button
+                v-for="t in filteredBatchTags"
+                :key="t.id"
+                type="button"
+                class="w-full text-left rounded-lg px-2 py-1 text-[11px] text-neutral-700 dark:text-neutral-200 hover:bg-indigo-50 dark:hover:bg-indigo-950/50 truncate cursor-pointer"
+                @click="handleBatchAddTag(t.name)"
+              >
+                # {{ t.name }}
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Batch Trash -->
+        <button
+          type="button"
+          :disabled="selectedCount === 0 || batchBusy"
+          class="inline-flex items-center gap-1 rounded-lg border border-rose-200 dark:border-rose-900/70 bg-white dark:bg-neutral-900 hover:bg-rose-50 dark:hover:bg-rose-950/40 px-2 py-1 text-[11px] font-medium text-rose-600 dark:text-rose-400 disabled:opacity-40 cursor-pointer"
+          @click="handleBatchTrash()"
+        >
+          <Trash2 class="h-3 w-3" />
+          <span>移至垃圾桶</span>
+        </button>
+      </div>
+
+      <div v-else class="flex items-center gap-1.5 flex-wrap">
+        <button
+          type="button"
+          :disabled="selectedCount === 0 || batchBusy"
+          class="inline-flex items-center gap-1 rounded-lg border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-900 hover:bg-neutral-100 dark:hover:bg-neutral-800 px-2.5 py-1 text-[11px] font-medium text-neutral-700 dark:text-neutral-200 disabled:opacity-40 cursor-pointer"
+          @click="handleBatchRestore()"
+        >
+          <RotateCcw class="h-3 w-3 text-emerald-500" />
+          <span>批次還原</span>
+        </button>
+
+        <button
+          type="button"
+          :disabled="selectedCount === 0 || batchBusy"
+          class="inline-flex items-center gap-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white px-2.5 py-1 text-[11px] font-medium disabled:opacity-40 cursor-pointer"
+          @click="requestBatchDeletePermanent()"
+        >
+          <Trash2 class="h-3 w-3" />
+          <span>永久刪除</span>
+        </button>
       </div>
     </div>
 
@@ -316,16 +736,31 @@ defineExpose({ focusSearch });
         >
           <button
             type="button"
-            class="w-full h-full text-left rounded-xl p-2.5 border transition flex flex-col justify-between cursor-pointer"
+            class="w-full h-full text-left rounded-xl p-2.5 border transition flex flex-col justify-between cursor-pointer select-none"
             :class="
-              notesStore.activeNote?.id === entry.id
-                ? 'border-indigo-500/50 bg-indigo-50/70 dark:bg-indigo-950/40 shadow-2xs'
-                : 'border-transparent hover:bg-neutral-100/80 dark:hover:bg-neutral-900/80'
+              multiSelectMode
+                ? selectedIds.has(entry.id)
+                  ? 'border-indigo-500/60 bg-indigo-50/80 dark:bg-indigo-950/45 shadow-2xs'
+                  : 'border-transparent hover:bg-neutral-100/80 dark:hover:bg-neutral-900/80'
+                : notesStore.activeNote?.id === entry.id
+                  ? 'border-indigo-500/50 bg-indigo-50/70 dark:bg-indigo-950/40 shadow-2xs'
+                  : 'border-transparent hover:bg-neutral-100/80 dark:hover:bg-neutral-900/80'
             "
-            @click="notesStore.selectNote(entry.id)"
+            @click="handleRowClick(entry, $event)"
           >
             <div class="flex items-center justify-between gap-1.5">
               <div class="flex items-center gap-1.5 min-w-0">
+                <span
+                  v-if="multiSelectMode"
+                  class="h-4 w-4 rounded border flex items-center justify-center shrink-0 transition"
+                  :class="
+                    selectedIds.has(entry.id)
+                      ? 'bg-indigo-600 border-indigo-600 text-white'
+                      : 'border-neutral-300 dark:border-neutral-600 bg-white dark:bg-neutral-900'
+                  "
+                >
+                  <Check v-if="selectedIds.has(entry.id)" class="h-3 w-3" />
+                </span>
                 <Pin
                   v-if="entry.data.isPinned"
                   class="h-3.5 w-3.5 shrink-0 text-amber-500"
