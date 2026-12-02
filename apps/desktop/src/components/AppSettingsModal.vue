@@ -1,9 +1,24 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue';
-import { Keyboard, Lock, Monitor, Moon, Settings, Shield, Sun, X } from 'lucide-vue-next';
+import {
+  ArrowDownToLine,
+  ExternalLink,
+  Keyboard,
+  Loader2,
+  Lock,
+  Monitor,
+  Moon,
+  RefreshCw,
+  Settings,
+  Shield,
+  Sun,
+  X,
+} from 'lucide-vue-next';
 import { useUiStore } from '@/stores/ui';
+import { formatInstallKindLabel, useUpdaterStore } from '@/stores/updater';
 
 const uiStore = useUiStore();
+const updaterStore = useUpdaterStore();
 
 const currentPasscode = ref('');
 const newPasscode = ref('');
@@ -21,6 +36,9 @@ watch(
       newPasscode.value = '';
       confirmPasscode.value = '';
       disablePasscode.value = '';
+      if (!updaterStore.info && !updaterStore.checking) {
+        void updaterStore.checkForUpdates(true);
+      }
     }
   },
 );
@@ -271,6 +289,72 @@ async function handleDisableLock() {
             <p v-if="errorMsg" class="text-rose-600 dark:text-rose-400">
               {{ errorMsg }}
             </p>
+          </section>
+
+          <!-- Version & Software Updates -->
+          <section class="space-y-2.5">
+            <div class="flex items-center justify-between">
+              <h4 class="font-semibold text-neutral-700 dark:text-neutral-200">
+                版本與軟體更新
+              </h4>
+              <button
+                type="button"
+                :disabled="updaterStore.checking || updaterStore.installing"
+                class="inline-flex items-center gap-1 rounded-lg border border-neutral-300 dark:border-neutral-700 px-2.5 py-1 text-[11px] font-medium hover:bg-neutral-50 dark:hover:bg-neutral-800 disabled:opacity-50 cursor-pointer"
+                @click="updaterStore.checkForUpdates(false)"
+              >
+                <RefreshCw
+                  class="h-3 w-3"
+                  :class="{ 'animate-spin': updaterStore.checking }"
+                />
+                <span>{{ updaterStore.checking ? '檢查中…' : '檢查更新' }}</span>
+              </button>
+            </div>
+
+            <div class="rounded-xl border border-neutral-200 dark:border-neutral-800 p-3 space-y-2">
+              <div class="flex items-center justify-between">
+                <span class="text-neutral-600 dark:text-neutral-300">
+                  目前版本：<code class="font-mono font-semibold">v{{ updaterStore.info?.currentVersion ?? '0.1.1' }}</code>
+                </span>
+                <span class="text-[11px] text-neutral-500">
+                  {{ formatInstallKindLabel(updaterStore.info?.installKind) }}
+                </span>
+              </div>
+
+              <div
+                v-if="updaterStore.hasUpdate && updaterStore.info"
+                class="flex items-center justify-between gap-2 rounded-lg bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-200 dark:border-indigo-900 px-3 py-2"
+              >
+                <span class="text-indigo-700 dark:text-indigo-200 font-medium">
+                  發現新版 v{{ updaterStore.info.latestVersion }}
+                  <template v-if="updaterStore.progressPercent !== null">
+                    （{{ updaterStore.progressPercent }}%）
+                  </template>
+                </span>
+                <div class="flex items-center gap-1.5">
+                  <button
+                    v-if="updaterStore.info.canSelfUpdate"
+                    type="button"
+                    :disabled="updaterStore.installing"
+                    class="inline-flex items-center gap-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white px-2.5 py-1 text-[11px] font-medium disabled:opacity-60 cursor-pointer"
+                    @click="updaterStore.installUpdate()"
+                  >
+                    <Loader2 v-if="updaterStore.installing" class="h-3 w-3 animate-spin" />
+                    <ArrowDownToLine v-else class="h-3 w-3" />
+                    <span>{{ updaterStore.installing ? '更新中…' : '立即更新' }}</span>
+                  </button>
+                  <button
+                    type="button"
+                    :disabled="updaterStore.installing"
+                    class="inline-flex items-center gap-1 rounded-lg border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-900 px-2.5 py-1 text-[11px] font-medium hover:bg-neutral-50 dark:hover:bg-neutral-800 cursor-pointer"
+                    @click="updaterStore.openDownloadPage()"
+                  >
+                    <ExternalLink class="h-3 w-3" />
+                    <span>下載頁</span>
+                  </button>
+                </div>
+              </div>
+            </div>
           </section>
 
           <!-- Keyboard Shortcuts Reference -->

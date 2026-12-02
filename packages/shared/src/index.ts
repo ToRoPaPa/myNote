@@ -387,3 +387,20 @@ export interface DetectedUpnoteBackup {
   sizeBytes: number;
   accountId: string;
 }
+
+export type InstallKind = 'appimage' | 'linux_package' | 'windows' | 'macos' | 'other';
+
+export interface UpdateCheckResult {
+  available: boolean;
+  currentVersion: string;
+  latestVersion: string | null;
+  notes: string | null;
+  downloadUrl: string;
+  canSelfUpdate: boolean;
+  installKind: InstallKind;
+}
+
+export interface UpdateDownloadProgress {
+  downloaded: number;
+  total: number | null;
+}

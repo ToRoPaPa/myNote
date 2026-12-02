@@ -46,15 +46,36 @@ jobs:
         run: |
           VERSION=$(node -p "require('./apps/desktop/src-tauri/tauri.conf.json').version")
           TAG="v${VERSION}"
+          BODY=$(node -e '
+            const fs = require("fs");
+            const ver = process.argv[1];
+            let notes = "myNote 跨平台桌面安裝檔（Linux / Windows / macOS）";
+            if (fs.existsSync("CHANGELOG.md")) {
+              const md = fs.readFileSync("CHANGELOG.md", "utf8");
+              const escaped = ver.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+              const headerRe = new RegExp(`^## \\[(?:v)?${escaped}\\][^\\n]*\\r?\\n`, "m");
+              const match = headerRe.exec(md);
+              if (match) {
+                const rest = md.slice(match.index + match[0].length);
+                const nextIdx = rest.search(/\r?\n## \[/);
+                const section = (nextIdx >= 0 ? rest.slice(0, nextIdx) : rest).trim();
+                if (section) notes = section;
+              }
+            }
+            process.stdout.write(notes);
+          ' "$VERSION")
           EXISTING_ID=$(gh api "repos/${{ github.repository }}/releases?per_page=30" --jq ".[] | select(.draft == true and .tag_name == \"${TAG}\") | .id" | head -n 1)
           if [ -n "$EXISTING_ID" ]; then
+            gh api --method PATCH "repos/${{ github.repository }}/releases/${EXISTING_ID}" \
+              -f name="myNote ${TAG}" \
+              -f body="$BODY" > /dev/null
             echo "release_id=${EXISTING_ID}" >> "$GITHUB_OUTPUT"
           else
             CREATED_ID=$(gh api --method POST "repos/${{ github.repository }}/releases" \
               -f tag_name="${TAG}" \
               -f target_commitish="${{ github.sha }}" \
               -f name="myNote ${TAG}" \
-              -f body="myNote 跨平台桌面安裝檔（Linux / Windows / macOS）" \
+              -f body="$BODY" \
               -F draft=true \
               -F prerelease=false \
               --jq '.id')
@@ -117,7 +138,11 @@ jobs:
           APPIMAGE_EXTRACT_AND_RUN: 1
           MYNOTE_GOOGLE_CLIENT_ID: ${{ secrets.MYNOTE_GOOGLE_CLIENT_ID }}
           MYNOTE_GOOGLE_CLIENT_SECRET: ${{ secrets.MYNOTE_GOOGLE_CLIENT_SECRET }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ''
         with:
           projectPath: apps/desktop
           releaseId: ${{ needs.create-release.outputs.release_id }}
+          includeUpdaterJson: true
+          updaterJsonPreferNsis: true
           args: ${{ matrix.args }}

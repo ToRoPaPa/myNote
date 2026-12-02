@@ -8,6 +8,7 @@ pub mod importer;
 pub mod models;
 pub mod security;
 pub mod sync;
+pub mod updater;
 
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -332,9 +333,11 @@ pub fn run() {
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
-        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            show_main_window(app);
-        }));
+        builder = builder
+            .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+                show_main_window(app);
+            }))
+            .plugin(tauri_plugin_updater::Builder::new().build());
     }
 
     builder
@@ -442,6 +445,9 @@ pub fn run() {
             commands::verify_app_lock_passcode,
             commands::import_upnx_backup,
             commands::detect_upnote_backups,
+            commands::check_for_update,
+            commands::install_available_update,
+            commands::open_external_url,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

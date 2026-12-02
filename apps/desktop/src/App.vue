@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from 'vue';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import { ArrowDownToLine, ExternalLink, Loader2, Sparkles, X } from 'lucide-vue-next';
 import { useNotesStore } from '@/stores/notes';
 import { useSyncStore } from '@/stores/sync';
 import { useUiStore } from '@/stores/ui';
+import { useUpdaterStore } from '@/stores/updater';
 import Sidebar from '@/components/Sidebar.vue';
 import NoteList from '@/components/NoteList.vue';
 import EditorPane from '@/components/EditorPane.vue';
@@ -18,6 +20,7 @@ import type { ClipMode } from '@/utils/webclipper';
 const notesStore = useNotesStore();
 const syncStore = useSyncStore();
 const uiStore = useUiStore();
+const updaterStore = useUpdaterStore();
 
 const noteListRef = ref<InstanceType<typeof NoteList> | null>(null);
 
@@ -245,6 +248,7 @@ onMounted(async () => {
   await uiStore.loadPreferences();
   void notesStore.bootstrap();
   void syncStore.init();
+  void updaterStore.init();
 
   window.addEventListener('keydown', handleKeydown);
   window.addEventListener('mousemove', markActivity, { passive: true });
@@ -290,6 +294,7 @@ onBeforeUnmount(() => {
   if (idleTimer) clearInterval(idleTimer);
   for (const fn of unlistenFns) fn();
   syncStore.cleanup();
+  updaterStore.cleanup();
   void notesStore.flushPendingSave();
 });
 </script>
@@ -302,6 +307,59 @@ onBeforeUnmount(() => {
       class="bg-amber-50 dark:bg-amber-950/60 border-b border-amber-200 dark:border-amber-900 px-4 py-2 text-xs text-amber-800 dark:text-amber-200"
     >
       未連接到 Tauri 本機核心（若於一般瀏覽器開啟請改用 <code class="font-mono">npm run dev:desktop</code>）：{{ notesStore.runtimeError }}
+    </div>
+
+    <!-- App Update Banner -->
+    <div
+      v-if="updaterStore.showBanner && updaterStore.info && !uiStore.appLocked"
+      class="flex items-center justify-between gap-3 bg-indigo-600 text-white px-4 py-1.5 text-xs shrink-0"
+    >
+      <div class="flex items-center gap-2 min-w-0">
+        <Sparkles class="h-3.5 w-3.5 shrink-0" />
+        <span class="truncate">
+          發現新版本 <strong>v{{ updaterStore.info.latestVersion }}</strong>
+          <template v-if="updaterStore.installing">
+            · 正在下載安裝更新<template v-if="updaterStore.progressPercent !== null">（{{ updaterStore.progressPercent }}%）</template>…
+          </template>
+          <template v-else-if="!updaterStore.info.canSelfUpdate">
+            · 您使用的是 {{ updaterStore.info.installKind === 'linux_package' ? '.deb / .rpm 系統安裝包' : '手動安裝版' }}，請前往下載新版覆蓋安裝
+          </template>
+        </span>
+      </div>
+
+      <div class="flex items-center gap-2 shrink-0">
+        <button
+          v-if="updaterStore.info.canSelfUpdate"
+          type="button"
+          :disabled="updaterStore.installing"
+          class="inline-flex items-center gap-1 rounded-lg bg-white text-indigo-700 hover:bg-indigo-50 px-2.5 py-1 text-[11px] font-semibold disabled:opacity-70 cursor-pointer"
+          @click="updaterStore.installUpdate()"
+        >
+          <Loader2 v-if="updaterStore.installing" class="h-3 w-3 animate-spin" />
+          <ArrowDownToLine v-else class="h-3 w-3" />
+          <span>{{ updaterStore.installing ? '更新中…' : '立即更新並重啟' }}</span>
+        </button>
+
+        <button
+          type="button"
+          :disabled="updaterStore.installing"
+          class="inline-flex items-center gap-1 rounded-lg border border-white/30 hover:bg-white/10 px-2.5 py-1 text-[11px] font-medium disabled:opacity-50 cursor-pointer"
+          @click="updaterStore.openDownloadPage()"
+        >
+          <ExternalLink class="h-3 w-3" />
+          <span>{{ updaterStore.info.canSelfUpdate ? '手動下載' : '前往下載新版' }}</span>
+        </button>
+
+        <button
+          type="button"
+          :disabled="updaterStore.installing"
+          class="rounded-md p-0.5 hover:bg-white/15 disabled:opacity-40 cursor-pointer"
+          title="稍後再提醒"
+          @click="updaterStore.dismissBanner()"
+        >
+          <X class="h-3.5 w-3.5" />
+        </button>
+      </div>
     </div>
 
     <div v-if="!uiStore.appLocked" class="flex-1 min-h-0 flex">

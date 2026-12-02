@@ -18,11 +18,12 @@ use crate::models::{
     CreateNotebookInput, CreateTagInput, DetectedUpnoteBackup, FetchedWebPage,
     GoogleOAuthConfigStatus, GoogleOAuthConnectResult, LocalizedImageResult, Note, NoteFilter,
     NoteListItem, NoteRevision, Notebook, RemoteVaultCheck, SearchHit, SyncRunSummary, SyncStatus,
-    Tag, UpdateAppPreferencesInput, UpdateNoteInput, UpdateNotebookInput, UpdateTagInput,
-    UpnxImportReport, VaultSetupResult,
+    Tag, UpdateAppPreferencesInput, UpdateCheckResult, UpdateNoteInput, UpdateNotebookInput,
+    UpdateTagInput, UpnxImportReport, VaultSetupResult,
 };
 use crate::security;
 use crate::sync::{self, PendingGoogleAuth, VaultSession};
+use crate::updater;
 
 pub struct AppState {
     pub db: Mutex<Database>,
@@ -632,4 +633,19 @@ pub async fn import_upnx_backup(
 #[tauri::command]
 pub fn detect_upnote_backups() -> Result<Vec<DetectedUpnoteBackup>, AppError> {
     Ok(importer::detect_upnote_backups())
+}
+
+#[tauri::command]
+pub async fn check_for_update(app: AppHandle) -> Result<UpdateCheckResult, AppError> {
+    updater::check_for_update(&app).await
+}
+
+#[tauri::command]
+pub async fn install_available_update(app: AppHandle) -> Result<(), AppError> {
+    updater::install_available_update(&app).await
+}
+
+#[tauri::command]
+pub fn open_external_url(app: AppHandle, url: String) -> Result<(), AppError> {
+    updater::open_external_url(&app, &url)
 }

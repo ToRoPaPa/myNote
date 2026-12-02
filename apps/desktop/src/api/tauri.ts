@@ -22,6 +22,7 @@ import type {
   SyncStatus,
   Tag,
   UpdateAppPreferencesInput,
+  UpdateCheckResult,
   UpdateNoteInput,
   UpdateNotebookInput,
   UpdateTagInput,
@@ -294,4 +295,16 @@ export function importUpnxBackup(filePath: string): Promise<UpnxImportReport> {
 
 export function detectUpnoteBackups(): Promise<DetectedUpnoteBackup[]> {
   return invoke('detect_upnote_backups');
+}
+
+export function checkForUpdate(): Promise<UpdateCheckResult> {
+  return invoke('check_for_update');
+}
+
+export function installAvailableUpdate(): Promise<void> {
+  return invoke('install_available_update');
+}
+
+export function openExternalUrl(url: string): Promise<void> {
+  return invoke('open_external_url', { url });
 }
