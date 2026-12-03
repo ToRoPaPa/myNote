@@ -1,6 +1,6 @@
 [package]
 name = "mynote-desktop"
-version = "0.1.5"
+version = "0.1.6"
 description = "Lightweight local-first E2EE note-taking app"
 authors = ["myNote"]
 edition = "2021"
@@ -29,7 +29,7 @@ rand = "0.8"
 sha2 = "0.10"
 base64 = "0.22"
 zeroize = { version = "1", features = ["derive"] }
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "gzip", "brotli", "deflate"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "http2", "cookies", "charset", "gzip", "brotli", "deflate"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "net", "io-util", "time"] }
 url = "2"
 flate2 = "1"

@@ -1,5 +1,12 @@
 # 更新日誌（Release Notes）
 
+## [v0.1.6] - 2026-12-03
+
+### 問題修正
+- **強化 Web Clipper HTTP/2、Cookie 罐與挑戰偵測**：採用 reqwest `http2` + `cookies` 並加入 cookie jar 與簡易重試；依官方文件（AWS WAF / Cloudflare）收緊挑戰偵測條件；網頁擷取遇到 AWS WAF / Cloudflare 防機器人驗證頁時明確提示，不再誤存空白筆記。
+
+---
+
 ## [v0.1.5] - 2026-12-03
 
 ### 視覺與操作體驗重整
@@ -16,7 +23,6 @@
 ### 問題修正
 - **修正 Google Drive 授權「部分同意」導致 `HTTP 403 insufficient authentication scopes`**：收斂為單一 `drive.appdata` 權限申請，並於回呼頁與 Token 交換階段嚴格檢查授權範圍。
 - **修正 Google Drive 大型附件上傳逾時（`operation timed out`）**：改為 `4 MiB` Resumable 分段續傳、移除硬性 60 秒總傳輸上限，並加入暫時性網路錯誤自動退避重試。
-- **強化 Web Clipper 防護網站偵測**：遇到 AWS WAF / Cloudflare 防機器人驗證頁時明確提示建議由瀏覽器另存 HTML／PDF 匯入，不再誤存空白筆記。
 
 ### macOS 安裝提示
 - 因本專案尚未加入付費 Apple Developer 公證簽章，macOS 初次下載開啟若顯示「myNote 已損毀，無法打開」，請先將 `myNote.app` 拖入「應用程式」資料夾後，於終端機執行 `xattr -cr /Applications/myNote.app` 即可正常開啟。
