@@ -22,6 +22,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   insertImage: [attachment: AttachmentWithUrl];
+  previewPdf: [id: string];
   previewImage: [src: string, alt: string];
   remove: [id: string];
 }>();
@@ -87,6 +88,13 @@ async function handleSaveAs(att: AttachmentWithUrl) {
             class="h-full w-full object-cover"
           />
         </button>
+        <button
+          v-else-if="att.mimeType === 'application/pdf'"
+          type="button"
+          class="rounded p-1 text-[var(--accent)]"
+          title="閱讀 PDF 原檔"
+          @click="emit('previewPdf', att.id)"
+        >閱讀 PDF</button>
         <div
           v-else
           class="h-8 w-8 shrink-0 rounded-lg bg-[var(--surface-subtle)] flex items-center justify-center text-[var(--ink-muted)]"

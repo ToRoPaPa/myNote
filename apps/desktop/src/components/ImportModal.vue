@@ -39,6 +39,7 @@ const errorMsg = ref<string | null>(null);
 const detectedBackups = ref<DetectedUpnoteBackup[]>([]);
 const showOlderBackups = ref(false);
 const manualPath = ref('');
+const extractPdfText = ref(false);
 const progress = ref<ImportProgressEvent | null>(null);
 let unlistenProgress: UnlistenFn | null = null;
 
@@ -78,6 +79,7 @@ watch(
     if (isOpen) {
       errorMsg.value = null;
       manualPath.value = '';
+      extractPdfText.value = false;
       showOlderBackups.value = false;
       void scanBackups();
     }
@@ -108,7 +110,7 @@ async function handleImportPath(filePath: string) {
   errorMsg.value = null;
   progress.value = null;
   try {
-    const res = await notesStore.importFromPaths([clean]);
+    const res = await notesStore.importFromPaths([clean], extractPdfText.value);
     notifyAndClose(res);
   } catch (err) {
     errorMsg.value = formatErrorMessage(err);
@@ -124,7 +126,7 @@ async function handleBrowseFiles() {
   errorMsg.value = null;
   progress.value = null;
   try {
-    const res = await notesStore.importFilesToNotes();
+    const res = await notesStore.importFilesToNotes(extractPdfText.value);
     if (
       res.notesImported > 0 ||
       res.notebooksImported > 0 ||
@@ -170,6 +172,11 @@ async function handleBrowseFiles() {
             <X class="h-4 w-4" />
           </button>
         </header>
+
+        <label class="flex items-center gap-2 text-xs text-[var(--ink-secondary)]">
+          <input v-model="extractPdfText" type="checkbox" :disabled="busy" />
+          將 PDF 轉成可編輯文字（仍保留原檔）
+        </label>
 
         <!-- Section 1: Auto-detected UpNote Backups -->
         <section class="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-list)] p-3.5 space-y-2.5">

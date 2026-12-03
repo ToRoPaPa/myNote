@@ -1,4 +1,4 @@
-import { invoke } from '@tauri-apps/api/core';
+import { invoke, type InvokeArgs, type InvokeOptions } from '@tauri-apps/api/core';
 import { formatErrorMessage } from '@/utils/content';
 import type {
   AppPreferences,
@@ -34,10 +34,11 @@ import type {
 
 async function invokeCmd<T>(
   cmd: string,
-  args?: Record<string, unknown>,
+  args?: InvokeArgs,
+  options?: InvokeOptions,
 ): Promise<T> {
   try {
-    return await invoke<T>(cmd, args);
+    return await invoke<T>(cmd, args, options);
   } catch (err) {
     throw new Error(formatErrorMessage(err));
   }
@@ -324,6 +325,27 @@ export function detectUpnoteBackups(): Promise<DetectedUpnoteBackup[]> {
 
 export function readImportTextFile(filePath: string): Promise<string> {
   return invokeCmd('read_import_text_file', { filePath });
+}
+
+export function importPdfNote(filePath: string, input: CreateNoteInput): Promise<Note> {
+  return invokeCmd('import_pdf_note', { filePath, input });
+}
+
+export function getPdfOcr(attachmentId: string, page: number): Promise<Note | null> {
+  return invokeCmd('get_pdf_ocr', { attachmentId, page });
+}
+
+export function googleOcrPdfPage(attachmentId: string, page: number, jpeg: Uint8Array): Promise<{
+  note: Note;
+  warning: string | null;
+}> {
+  return invokeCmd('google_ocr_pdf_page', jpeg, {
+    headers: { 'x-pdf-attachment': attachmentId, 'x-pdf-page': String(page) },
+  });
+}
+
+export function readPdfAttachment(id: string): Promise<ArrayBuffer> {
+  return invokeCmd('read_pdf_attachment', { id });
 }
 
 export function readImportPdfBytes(filePath: string): Promise<ArrayBuffer> {

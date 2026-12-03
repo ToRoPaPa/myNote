@@ -409,7 +409,7 @@ async function handleDisconnect() {
                   class="mt-2 space-y-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-list)] p-3"
                 >
                   <p class="text-[11px] text-[var(--ink-muted)] leading-relaxed">
-                    至 Google Cloud Console 建立「桌面應用程式」OAuth 2.0 用戶端（啟用 Google Drive API 與 <code class="font-mono">drive.appdata</code> 權限），貼上 Client ID 與 Client Secret 即可。
+                    至 Google Cloud Console 建立「桌面應用程式」OAuth 2.0 用戶端（啟用 Google Drive API 與 <code class="font-mono">drive.appdata</code> 權限；若要使用 PDF 辨識，也請在 OAuth 同意畫面設定 <code class="font-mono">drive.file</code>），貼上 Client ID 與 Client Secret 即可。
                   </p>
                   <input
                     v-model="customClientId"

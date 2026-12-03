@@ -177,11 +177,13 @@ pub fn generate_oauth_state() -> String {
     URL_SAFE_NO_PAD.encode(random_bytes)
 }
 
-pub fn build_google_auth_url(
+pub fn google_auth_url_for_scopes(
     client_id: &str,
     redirect_uri: &str,
     code_challenge: &str,
     state: &str,
+    scopes: &str,
+    login_hint: Option<&str>,
 ) -> Result<String, AppError> {
     let clean_id = client_id.trim();
     if clean_id.is_empty() {
@@ -196,13 +198,16 @@ pub fn build_google_auth_url(
         .append_pair("client_id", clean_id)
         .append_pair("redirect_uri", redirect_uri)
         .append_pair("response_type", "code")
-        .append_pair("scope", GOOGLE_SCOPES)
+        .append_pair("scope", scopes)
         .append_pair("code_challenge", code_challenge)
         .append_pair("code_challenge_method", "S256")
         .append_pair("state", state)
         .append_pair("access_type", "offline")
         .append_pair("prompt", "consent");
 
+    if let Some(hint) = login_hint {
+        url.query_pairs_mut().append_pair("login_hint", hint);
+    }
     Ok(url.to_string())
 }
 
@@ -312,6 +317,12 @@ pub fn build_multipart_related_body(
         "name": filename,
         "parents": ["appDataFolder"],
     });
+    multipart_with_metadata(boundary, &meta, content_type, data)
+}
+
+pub(super) fn multipart_with_metadata(
+    boundary: &str, meta: &serde_json::Value, content_type: &str, data: &[u8],
+) -> Vec<u8> {
     let meta_str = meta.to_string();
 
     let mut body = Vec::with_capacity(meta_str.len() + data.len() + 256);
@@ -482,7 +493,7 @@ pub fn format_content_range(offset: usize, chunk_len: usize, total: usize) -> St
 
 #[derive(Clone)]
 pub struct GoogleDriveClient {
-    http: reqwest::Client,
+    pub(super) http: reqwest::Client,
 }
 
 impl GoogleDriveClient {
@@ -1328,11 +1339,13 @@ mod tests {
 
     #[test]
     fn google_auth_url_contains_pkce_and_appdata_scope() {
-        let url_str = build_google_auth_url(
+        let url_str = google_auth_url_for_scopes(
             "123.apps.googleusercontent.com",
             "http://127.0.0.1:43210/callback",
             "challenge_abc",
             "state_xyz",
+            GOOGLE_SCOPES,
+            None,
         )
         .unwrap();
         let parsed = Url::parse(&url_str).unwrap();

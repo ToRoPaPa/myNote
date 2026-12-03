@@ -14,6 +14,49 @@ use crate::models::{
     UpdateTagInput,
 };
 
+pub struct NewPdfAttachment<'a> {
+    pub sha256: &'a str,
+    pub filename: &'a str,
+    pub size_bytes: i64,
+    pub local_path: &'a str,
+}
+
+fn insert_attachment(
+    conn: &rusqlite::Connection,
+    note_id: &str,
+    sha256: &str,
+    filename: &str,
+    mime_type: &str,
+    size_bytes: i64,
+    local_path: &str,
+) -> Result<String, AppError> {
+    let id = new_id();
+    let now = now_iso();
+    let r2_key = format!("attachments/{id}.mn01");
+    let file_key = generate_dek();
+    let enc_key_b64 = B64.encode(file_key.as_ref());
+
+    conn.execute(
+        "INSERT INTO attachments
+            (id, note_id, sha256, filename, mime_type, size_bytes, local_path, r2_key,
+             enc_key_b64, sync_status, created_at, updated_at, deleted_at, version, dirty)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'pending', ?10, ?10, NULL, 1, 1)",
+        params![
+            id,
+            note_id,
+            sha256,
+            filename,
+            mime_type,
+            size_bytes,
+            local_path,
+            r2_key,
+            enc_key_b64,
+            now
+        ],
+    )?;
+    Ok(id)
+}
+
 pub(crate) fn now_iso() -> String {
     Utc::now().to_rfc3339()
 }
@@ -456,6 +499,14 @@ impl Database {
     }
 
     pub fn create_note(&mut self, input: CreateNoteInput) -> Result<Note, AppError> {
+        self.create_note_with_pdf(input, None)
+    }
+
+    pub fn create_note_with_pdf(
+        &mut self,
+        input: CreateNoteInput,
+        pdf: Option<NewPdfAttachment<'_>>,
+    ) -> Result<Note, AppError> {
         if let Some(ref nb_id) = input.notebook_id {
             self.ensure_notebook_exists(nb_id)?;
         }
@@ -505,6 +556,10 @@ impl Database {
 
         if let Some(tag_ids) = input.tag_ids {
             replace_note_tags_tx(&tx, &id, &tag_ids)?;
+        }
+
+        if let Some(pdf) = pdf {
+            insert_attachment(&tx, &id, pdf.sha256, pdf.filename, "application/pdf", pdf.size_bytes, pdf.local_path)?;
         }
 
         tx.commit()?;
@@ -1012,31 +1067,7 @@ impl Database {
             return Ok(existing);
         }
 
-        let id = new_id();
-        let now = now_iso();
-        let r2_key = format!("attachments/{id}.mn01");
-        let file_key = generate_dek();
-        let enc_key_b64 = B64.encode(file_key.as_ref());
-
-        self.conn.execute(
-            "INSERT INTO attachments
-                (id, note_id, sha256, filename, mime_type, size_bytes, local_path, r2_key,
-                 enc_key_b64, sync_status, created_at, updated_at, deleted_at, version, dirty)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'pending', ?10, ?10, NULL, 1, 1)",
-            params![
-                id,
-                note_id,
-                normalized_hash,
-                filename,
-                mime_type,
-                size_bytes,
-                local_path,
-                r2_key,
-                enc_key_b64,
-                now
-            ],
-        )?;
-
+        let id = insert_attachment(&self.conn, note_id, &normalized_hash, filename, mime_type, size_bytes, local_path)?;
         self.get_attachment(&id)
     }
 
@@ -1174,6 +1205,28 @@ fn replace_note_tags_tx(
 mod tests {
     use super::*;
     use crate::db::migrations::run_migrations;
+
+    #[test]
+    fn pdf_note_commits_together_with_its_original_attachment() {
+        let mut db = Database::open_in_memory().unwrap();
+        let pdf = || NewPdfAttachment {
+            sha256: "original-hash",
+            filename: "原稿.pdf",
+            size_bytes: 42,
+            local_path: "/attachments/original-hash",
+        };
+        let note = db.create_note_with_pdf(CreateNoteInput::default(), Some(pdf())).unwrap();
+        let attachments = db.list_note_attachments(&note.id).unwrap();
+        assert_eq!(attachments.len(), 1);
+        assert_eq!(attachments[0].filename, "原稿.pdf");
+        assert_eq!(attachments[0].mime_type, "application/pdf");
+        assert_eq!(attachments[0].sync_status, "pending");
+
+        db.conn.execute_batch("CREATE TRIGGER reject_attachment BEFORE INSERT ON attachments
+            BEGIN SELECT RAISE(ABORT, 'test failure'); END;").unwrap();
+        assert!(db.create_note_with_pdf(CreateNoteInput::default(), Some(pdf())).is_err());
+        assert_eq!(db.list_notes(NoteFilter::default()).unwrap().len(), 1);
+    }
 
     #[test]
     fn migrations_are_idempotent_and_wal_configured() {

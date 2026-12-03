@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildHtmlFromPdfPages } from './pdf';
+import { buildHtmlFromPdfPages, hasUnmappedBig5Font } from './pdf';
 
 describe('buildHtmlFromPdfPages', () => {
   it('merges CJK lines cleanly and splits paragraphs on large vertical gaps', () => {
@@ -38,4 +38,11 @@ describe('buildHtmlFromPdfPages', () => {
     expect(res.hasText).toBe(false);
     expect(res.contentHtml).toContain('掃描圖片或無法擷取文字');
   });
+});
+
+it('recognizes missing Unicode mappings in embedded Big5 fonts', () => {
+  const font = { name: 'ZOVHGB+DFKaiShu-SB-EstdP-BF-ETen-B5-H' };
+  expect(hasUnmappedBig5Font({ ...font, toUnicode: { firstChar: 0 } })).toBe(true);
+  expect(hasUnmappedBig5Font({ ...font, toUnicode: {} })).toBe(false);
+  expect(hasUnmappedBig5Font({ name: 'TimesNewRomanPSMT' })).toBe(false);
 });

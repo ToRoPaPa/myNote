@@ -1,5 +1,6 @@
 pub mod client;
 pub mod gdrive;
+pub mod ocr;
 pub mod payload;
 
 use std::collections::{HashMap, HashSet};
@@ -39,7 +40,7 @@ use client::{
     RemoteVaultSetupReq, SyncHttpClient, SyncHttpError,
 };
 use gdrive::{
-    build_google_auth_url, builtin_google_oauth_credentials, generate_oauth_state,
+    builtin_google_oauth_credentials, generate_oauth_state,
     generate_pkce_pair, scope_contains_drive_appdata, wait_for_oauth_callback, GoogleDeltaFile,
     GoogleDriveClient, GoogleDriveError, GoogleVaultFile, MISSING_DRIVE_SCOPE_MSG,
     RESUMABLE_UPLOAD_THRESHOLD,
@@ -553,6 +554,39 @@ pub fn get_google_oauth_config(state: &AppState) -> Result<GoogleOAuthConfigStat
     })
 }
 
+async fn request_google_tokens(
+    app: &tauri::AppHandle,
+    client: &GoogleDriveClient,
+    client_id: &str,
+    client_secret: Option<&str>,
+    scopes: &str,
+    login_hint: Option<&str>,
+) -> Result<gdrive::GoogleTokenResponse, AppError> {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .map_err(|e| AppError::Internal(format!("無法綁定本機 OAuth 回呼埠號: {e}")))?;
+    let port = listener
+        .local_addr()
+        .map_err(|e| AppError::Internal(format!("取得本機回呼埠號失敗: {e}")))?
+        .port();
+    let redirect_uri = format!("http://127.0.0.1:{port}/callback");
+
+    let (verifier, challenge) = generate_pkce_pair();
+    let oauth_state = generate_oauth_state();
+    let auth_url = gdrive::google_auth_url_for_scopes(client_id, &redirect_uri, &challenge, &oauth_state, scopes, login_hint)?;
+
+    #[allow(deprecated)]
+    {
+        use tauri_plugin_shell::ShellExt;
+        app.shell()
+            .open(&auth_url, None)
+            .map_err(|e| AppError::Internal(format!("無法開啟系統瀏覽器進行 Google 登入: {e}")))?;
+    }
+
+    let code = wait_for_oauth_callback(listener, &oauth_state, Duration::from_secs(180)).await?;
+    client.exchange_auth_code(client_id, client_secret, &code, &verifier, &redirect_uri).await
+}
+
 pub async fn google_oauth_connect(
     app: &tauri::AppHandle,
     state: &AppState,
@@ -591,38 +625,8 @@ pub async fn google_oauth_connect(
         (cid, csec_opt)
     };
 
-    let listener = TcpListener::bind("127.0.0.1:0")
-        .await
-        .map_err(|e| AppError::Internal(format!("無法綁定本機 OAuth 回呼埠號: {e}")))?;
-    let port = listener
-        .local_addr()
-        .map_err(|e| AppError::Internal(format!("取得本機回呼埠號失敗: {e}")))?
-        .port();
-    let redirect_uri = format!("http://127.0.0.1:{port}/callback");
-
-    let (verifier, challenge) = generate_pkce_pair();
-    let oauth_state = generate_oauth_state();
-    let auth_url = build_google_auth_url(&client_id, &redirect_uri, &challenge, &oauth_state)?;
-
-    #[allow(deprecated)]
-    {
-        use tauri_plugin_shell::ShellExt;
-        app.shell()
-            .open(&auth_url, None)
-            .map_err(|e| AppError::Internal(format!("無法開啟系統瀏覽器進行 Google 登入: {e}")))?;
-    }
-
-    let code = wait_for_oauth_callback(listener, &oauth_state, Duration::from_secs(180)).await?;
     let gclient = GoogleDriveClient::new()?;
-    let tokens = gclient
-        .exchange_auth_code(
-            &client_id,
-            client_secret.as_deref(),
-            &code,
-            &verifier,
-            &redirect_uri,
-        )
-        .await?;
+    let tokens = request_google_tokens(app, &gclient, &client_id, client_secret.as_deref(), gdrive::GOOGLE_SCOPES, None).await?;
 
     if let Some(ref granted) = tokens.scope {
         if !scope_contains_drive_appdata(granted) {
@@ -1066,6 +1070,7 @@ pub async fn disconnect_cloud_sync(state: &AppState) -> Result<SyncStatus, AppEr
             .lock()
             .map_err(|_| AppError::Internal("Database mutex poisoned".into()))?;
         for k in [
+            ocr::KEY_OCR_REFRESH,
             KEY_PROVIDER,
             KEY_ACCOUNT_EMAIL,
             KEY_GDRIVE_PAGE_TOKEN,

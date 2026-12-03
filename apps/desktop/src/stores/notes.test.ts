@@ -6,6 +6,8 @@ import * as api from '@/api/tauri';
 import { useNotesStore } from './notes';
 
 vi.mock('@/api/tauri', () => ({
+  importPdfNote: vi.fn(),
+  readImportPdfBytes: vi.fn(),
   updateNote: vi.fn(),
   getNote: vi.fn(),
   listNoteAttachments: vi.fn(),
@@ -126,4 +128,19 @@ describe('local draft saves', () => {
     expect(api.updateNote).toHaveBeenCalledWith(expect.objectContaining({ id: 'a', title: 'late edit' }));
     expect(store.activeNote.id).toBe('b');
   });
+});
+
+it('imports the original PDF by default without decoding its text layer', async () => {
+  setActivePinia(createPinia());
+  vi.mocked(api.importPdfNote).mockResolvedValue(note('pdf'));
+  vi.mocked(api.listNotes).mockResolvedValue([]);
+  vi.mocked(api.listNotebooks).mockResolvedValue([]);
+  vi.mocked(api.listTags).mockResolvedValue([]);
+  vi.mocked(api.listNoteAttachments).mockResolvedValue([]);
+  const result = await useNotesStore().importFromPaths(['/資料/[File].pdf']);
+  expect(result).toMatchObject({ notesImported: 1, attachmentsImported: 1 });
+  expect(api.importPdfNote).toHaveBeenCalledWith('/資料/[File].pdf', expect.objectContaining({
+    title: '[File]', contentHtml: undefined,
+  }));
+  expect(api.readImportPdfBytes).not.toHaveBeenCalled();
 });

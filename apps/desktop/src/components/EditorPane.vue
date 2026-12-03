@@ -8,7 +8,7 @@ import {
   ref,
   watch,
 } from 'vue';
-import { open as openFileDialog } from '@tauri-apps/plugin-dialog';
+import { open as openFileDialog, save } from '@tauri-apps/plugin-dialog';
 import { open as openExternalUrl } from '@tauri-apps/plugin-shell';
 import type { AttachmentWithUrl, EditorMode, NoteRevision } from '@mynote/shared';
 import {
@@ -38,6 +38,7 @@ import {
   Trash2,
   X,
 } from 'lucide-vue-next';
+import { exportAttachmentToPath } from '@/api/tauri';
 import { useNotesStore } from '@/stores/notes';
 import { useUiStore } from '@/stores/ui';
 import {
@@ -58,6 +59,7 @@ import RevisionModal from './RevisionModal.vue';
 import AttachmentBar from './AttachmentBar.vue';
 import ImageLightbox from './ImageLightbox.vue';
 
+const PdfReader = defineAsyncComponent(() => import('./PdfReader.vue'));
 const SourceEditor = defineAsyncComponent(() => import('./SourceEditor.vue'));
 
 const emit = defineEmits<{
@@ -67,6 +69,20 @@ const emit = defineEmits<{
 
 const notesStore = useNotesStore();
 const uiStore = useUiStore();
+
+// A PDF import links its original attachment in the note, so the default view
+// survives sync without changing the note schema or existing editor modes.
+const pdfStartPage = ref(1);
+const pdfSelection = ref<string | null | undefined>(undefined);
+watch(() => notesStore.activeNote?.id, () => { pdfSelection.value = undefined; pdfStartPage.value = 1; }, { flush: 'sync' });
+const pdfAttachments = computed(() => notesStore.activeAttachments.filter(
+  (att) => att.noteId === notesStore.activeNote?.id && att.mimeType === 'application/pdf',
+));
+const selectedPdf = computed(() => pdfAttachments.value.find((att) =>
+  pdfSelection.value === undefined
+    ? notesStore.activeNote?.contentHtml === `<p><a href="${att.mediaUrl}">PDF 原檔</a></p>`
+    : att.id === pdfSelection.value,
+));
 
 interface SourceEditorExpose {
   setSearch: (
@@ -362,6 +378,7 @@ watch(
 );
 
 function switchMode(nextMode: EditorMode) {
+  pdfSelection.value = null;
   if (!notesStore.activeNote || nextMode === currentMode.value) return;
 
   let nextHtml = notesStore.activeNote.contentHtml;
@@ -401,6 +418,12 @@ async function handleExport(format: 'markdown' | 'html' | 'pdf') {
   if (!notesStore.activeNote) return;
   try {
     await notesStore.flushPendingSave();
+    if (format === 'pdf' && selectedPdf.value) {
+      const original = selectedPdf.value;
+      const path = await save({ title: '另存 PDF 原檔', defaultPath: original.filename });
+      if (path) await exportAttachmentToPath(original.id, path);
+      return;
+    }
     if (format === 'pdf') {
       const ok = await exportNoteToPdf(notesStore.activeNote);
       if (ok) {
@@ -538,6 +561,19 @@ function openPreviewImage(src: string, alt: string) {
 }
 
 async function openSourceUrl(url: string) {
+  if (url.startsWith('mynote://pdf/')) {
+    const source = /^mynote:\/\/pdf\/([\w-]+)\/([\w-]+)\/(\d+)$/.exec(url);
+    if (!source) return;
+    try {
+      await notesStore.selectNote(source[1]);
+      if (!pdfAttachments.value.some((att) => att.id === source[2])) throw new Error('找不到 PDF 附件');
+      pdfStartPage.value = Number(source[3]);
+      pdfSelection.value = source[2];
+    } catch (err) {
+      uiStore.showToast(String(err), 'error');
+    }
+    return;
+  }
   try {
     await openExternalUrl(url);
   } catch {
@@ -644,10 +680,17 @@ async function openSourceUrl(url: string) {
         class="inline-flex items-center rounded-lg bg-[var(--surface-subtle)] p-0.5 text-xs"
       >
         <button
+          v-if="pdfAttachments.length"
+          type="button"
+          class="rounded-md px-2.5 py-1 font-medium"
+          :class="selectedPdf && 'bg-[var(--surface-elevated)] shadow-2xs'"
+          @click="pdfSelection = (selectedPdf ?? pdfAttachments[0]).id"
+        >PDF 原檔</button>
+        <button
           type="button"
           class="rounded-md px-2.5 py-1 font-medium transition cursor-pointer"
           :class="
-            currentMode === 'wysiwyg'
+            !selectedPdf && currentMode === 'wysiwyg'
               ? 'bg-[var(--surface-elevated)] text-[var(--ink-primary)] shadow-2xs'
               : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
           "
@@ -660,7 +703,7 @@ async function openSourceUrl(url: string) {
           type="button"
           class="rounded-md px-2.5 py-1 font-medium transition cursor-pointer"
           :class="
-            currentMode === 'markdown'
+            !selectedPdf && currentMode === 'markdown'
               ? 'bg-[var(--surface-elevated)] text-[var(--ink-primary)] shadow-2xs'
               : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
           "
@@ -673,7 +716,7 @@ async function openSourceUrl(url: string) {
           type="button"
           class="rounded-md px-2.5 py-1 font-medium transition cursor-pointer"
           :class="
-            currentMode === 'html'
+            !selectedPdf && currentMode === 'html'
               ? 'bg-[var(--surface-elevated)] text-[var(--ink-primary)] shadow-2xs'
               : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
           "
@@ -824,7 +867,7 @@ async function openSourceUrl(url: string) {
               "
             >
               <Printer class="h-3.5 w-3.5 text-[var(--ink-muted)]" />
-              <span>匯出為 PDF (.pdf)</span>
+              <span>{{ selectedPdf ? '另存 PDF 原檔' : '匯出為 PDF (.pdf)' }}</span>
             </button>
           </div>
         </div>
@@ -907,7 +950,7 @@ async function openSourceUrl(url: string) {
               @click="openSourceUrl(notesStore.activeNote.sourceUrl)"
             >
               <ExternalLink class="h-3 w-3 shrink-0 text-[var(--accent)]" />
-              <span class="truncate">來源：{{ notesStore.activeNote.sourceUrl }}</span>
+              <span class="truncate">{{ notesStore.activeNote.sourceUrl.startsWith('mynote://pdf/') ? '開啟來源 PDF 頁面' : '來源：' + notesStore.activeNote.sourceUrl }}</span>
             </button>
           </div>
 
@@ -1078,8 +1121,15 @@ async function openSourceUrl(url: string) {
       <!-- Editor Area -->
       <div class="flex-1 min-h-0 flex">
         <div class="flex-1 min-w-0 min-h-0 flex">
+          <PdfReader
+            v-if="selectedPdf && selectedPdf.syncStatus !== 'remote'"
+            :key="`${selectedPdf.id}:${pdfStartPage}`"
+            :attachment="selectedPdf"
+            :initial-page="pdfStartPage"
+          />
+          <p v-else-if="selectedPdf" class="p-4 text-sm">PDF 原檔尚未下載，請確認同步連線。</p>
           <WysiwygEditor
-            v-if="currentMode === 'wysiwyg'"
+            v-else-if="currentMode === 'wysiwyg'"
             ref="wysiwygRef"
             :model-value="notesStore.activeNote.contentHtml"
             :note-key="noteKey"
@@ -1217,6 +1267,7 @@ async function openSourceUrl(url: string) {
         :editable="!notesStore.activeNote.isTrashed"
         @insert-image="handleInsertAttachmentImage"
         @preview-image="openPreviewImage"
+        @preview-pdf="pdfStartPage = 1; pdfSelection = $event"
         @remove="
           (id) =>
             notesStore

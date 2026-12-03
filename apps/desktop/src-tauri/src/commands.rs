@@ -34,6 +34,7 @@ pub struct AppState {
     pub is_quitting: AtomicBool,
     pub tray_ready: AtomicBool,
     pub sync_lock: AsyncMutex<()>,
+    pub ocr_lock: AsyncMutex<()>,
     pub sync_notify: Arc<Notify>,
 }
 
@@ -48,6 +49,7 @@ impl AppState {
             is_quitting: AtomicBool::new(false),
             tray_ready: AtomicBool::new(false),
             sync_lock: AsyncMutex::new(()),
+            ocr_lock: AsyncMutex::new(()),
             sync_notify: Arc::new(Notify::new()),
         }
     }
@@ -57,7 +59,7 @@ impl AppState {
     }
 }
 
-fn lock_db<'a>(state: &'a AppState) -> Result<std::sync::MutexGuard<'a, Database>, AppError> {
+pub(crate) fn lock_db<'a>(state: &'a AppState) -> Result<std::sync::MutexGuard<'a, Database>, AppError> {
     state
         .db
         .lock()
@@ -543,6 +545,28 @@ pub async fn download_note_attachments(
 }
 
 #[tauri::command]
+pub fn get_pdf_ocr(state: State<'_, AppState>, attachment_id: String, page: u32) -> Result<Option<Note>, AppError> {
+    let db = lock_db(&state)?;
+    sync::ocr::cached_note(&db, &attachment_id, page)
+}
+
+#[tauri::command]
+pub async fn google_ocr_pdf_page(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<sync::ocr::OcrResult, AppError> {
+    let id = request.headers().get("x-pdf-attachment").and_then(|v| v.to_str().ok())
+        .ok_or_else(|| AppError::InvalidInput("缺少 PDF 附件 ID".into()))?;
+    let page = request.headers().get("x-pdf-page").and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse().ok()).ok_or_else(|| AppError::InvalidInput("無效的 PDF 頁碼".into()))?;
+    let tauri::ipc::InvokeBody::Raw(jpeg) = request.body() else {
+        return Err(AppError::InvalidInput("缺少 OCR 頁面影像".into()));
+    };
+    sync::ocr::recognize_page(&app, &state, id, page, jpeg).await
+}
+
+#[tauri::command]
 pub fn get_google_oauth_config(
     state: State<'_, AppState>,
 ) -> Result<GoogleOAuthConfigStatus, AppError> {
@@ -658,6 +682,45 @@ pub fn read_import_text_file(file_path: String) -> Result<String, AppError> {
 pub fn read_import_pdf_bytes(file_path: String) -> Result<tauri::ipc::Response, AppError> {
     let bytes = importer::read_import_pdf_bytes(&file_path)?;
     Ok(tauri::ipc::Response::new(bytes))
+}
+
+#[tauri::command]
+pub fn import_pdf_note(
+    state: State<'_, AppState>,
+    file_path: String,
+    mut input: CreateNoteInput,
+) -> Result<Note, AppError> {
+    let data = importer::read_import_pdf_bytes(&file_path)?;
+    if !data[..data.len().min(1024)].windows(5).any(|s| s == b"%PDF-") {
+        return Err(AppError::InvalidInput("檔案缺少有效的 PDF 標頭".into()));
+    }
+    let hash = sha256_hex(&data);
+    let filename = std::path::Path::new(importer::unquote_import_path(&file_path))
+        .file_name().and_then(|s| s.to_str()).unwrap_or("document.pdf");
+    if input.content_html.is_none() {
+        input.content_html = Some(format!("<p><a href=\"{}\">PDF 原檔</a></p>", canonical_media_url(&hash)));
+        input.content_plain = Some("PDF 原檔".into());
+    }
+    let mut db = lock_db(&state)?;
+    let path = write_blob_if_missing(&state.attachments_dir, &hash, &data)?;
+    let note = db.create_note_with_pdf(input, Some(crate::db::repo::NewPdfAttachment {
+        sha256: &hash,
+        filename,
+        size_bytes: data.len() as i64,
+        local_path: &path.to_string_lossy(),
+    }))?;
+    drop(db);
+    state.trigger_sync_soon();
+    Ok(note)
+}
+
+#[tauri::command]
+pub fn read_pdf_attachment(state: State<'_, AppState>, id: String) -> Result<tauri::ipc::Response, AppError> {
+    let att = lock_db(&state)?.get_attachment(&id)?;
+    if att.mime_type != "application/pdf" {
+        return Err(AppError::InvalidInput("此附件不是 PDF".into()));
+    }
+    Ok(tauri::ipc::Response::new(read_blob(&state.attachments_dir, &att.sha256)?))
 }
 
 #[tauri::command]

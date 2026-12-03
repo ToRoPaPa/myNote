@@ -314,7 +314,7 @@ async function handleDisableLock() {
             <div class="rounded-xl border border-[var(--border-subtle)] p-3 space-y-2">
               <div class="flex items-center justify-between">
                 <span class="text-[var(--ink-secondary)]">
-                  目前版本：<code class="font-mono font-semibold text-[var(--ink-primary)]">v{{ updaterStore.info?.currentVersion ?? '0.1.5' }}</code>
+                  目前版本：<code class="font-mono font-semibold text-[var(--ink-primary)]">v{{ updaterStore.info?.currentVersion ?? '0.1.7' }}</code>
                 </span>
                 <span class="text-[11px] text-[var(--ink-muted)]">
                   {{ formatInstallKindLabel(updaterStore.info?.installKind) }}

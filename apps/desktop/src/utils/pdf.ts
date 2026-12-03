@@ -156,6 +156,30 @@ export function buildHtmlFromPdfPages(pages: PdfTextSpan[][]): {
   return { contentHtml: parts.join('\n'), hasText: true };
 }
 
+// PDF.js exposes an identity fallback map (firstChar/lastChar) when no
+// Unicode mapping is available. With ETen Big5 fonts these values are glyph IDs.
+export function hasUnmappedBig5Font(font: { name?: string; toUnicode?: { firstChar?: number } } | null) {
+  return /(?:ETen|B5)-[HV]/i.test(font?.name ?? '') && typeof font?.toUnicode?.firstChar === 'number';
+}
+
+export async function loadPdf(data: Uint8Array, inspectFonts = false) {
+  const pdfAssetRoot = new URL(import.meta.env.BASE_URL + 'pdf-assets/', window.location.href).href;
+  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  pdfjs.GlobalWorkerOptions.workerSrc = new URL(
+    'pdfjs-dist/legacy/build/pdf.worker.min.mjs',
+    import.meta.url,
+  ).toString();
+
+  return pdfjs.getDocument({
+    data,
+    cMapUrl: pdfAssetRoot + 'cmaps/',
+    cMapPacked: true,
+    standardFontDataUrl: pdfAssetRoot + 'standard_fonts/',
+    fontExtraProperties: inspectFonts,
+    isEvalSupported: false,
+  });
+}
+
 /**
  * Extracts text and metadata from a PDF byte buffer via lazy-loaded PDF.js.
  */
@@ -163,18 +187,7 @@ export async function extractPdfContent(
   data: Uint8Array,
   fallbackTitle: string,
 ): Promise<ExtractedPdfResult> {
-  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
-  pdfjs.GlobalWorkerOptions.workerSrc = new URL(
-    'pdfjs-dist/legacy/build/pdf.worker.min.mjs',
-    import.meta.url,
-  ).toString();
-
-  const loadingTask = pdfjs.getDocument({
-    data: new Uint8Array(data),
-    useWorkerFetch: false,
-    isEvalSupported: false,
-  });
-  const pdf = await loadingTask.promise;
+  const pdf = await (await loadPdf(data, true)).promise;
 
   try {
     let title = fallbackTitle;
@@ -192,6 +205,12 @@ export async function extractPdfContent(
     for (let i = 1; i <= pdf.numPages; i++) {
       const page = await pdf.getPage(i);
       const tc = await page.getTextContent();
+      await page.getOperatorList();
+      const unmapped = tc.items.some((item) => 'fontName' in item && page.commonObjs.has(item.fontName)
+        && hasUnmappedBig5Font(page.commonObjs.get(item.fontName)));
+      if (unmapped) {
+        return { title, contentHtml: '', pageCount: pdf.numPages, hasText: false };
+      }
       const spans: PdfTextSpan[] = [];
       for (const item of tc.items) {
         if ('str' in item) {
@@ -207,6 +226,7 @@ export async function extractPdfContent(
         }
       }
       pages.push(spans);
+      page.cleanup();
     }
 
     const { contentHtml, hasText } = buildHtmlFromPdfPages(pages);
@@ -218,5 +238,29 @@ export async function extractPdfContent(
     };
   } finally {
     await pdf.destroy();
+  }
+}
+
+
+// Render for OCR independently of the display size so small print stays legible.
+export async function renderPdfPageForOcr(pdf: import('pdfjs-dist').PDFDocumentProxy, number: number) {
+  const page = await pdf.getPage(number);
+  const base = page.getViewport({ scale: 1 });
+  const scale = Math.min(3, 3200 / Math.max(base.width, base.height));
+  const viewport = page.getViewport({ scale });
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.ceil(viewport.width);
+  canvas.height = Math.ceil(viewport.height);
+  try {
+    const context = canvas.getContext('2d');
+    if (!context) throw new Error('無法建立 OCR 頁面影像');
+    await page.render({ canvasContext: context, viewport }).promise;
+    for (const quality of [0.9, 0.75, 0.55, 0.35]) {
+      const image = await new Promise<Blob | null>((done) => canvas.toBlob(done, 'image/jpeg', quality));
+      if (image && image.size <= 2_000_000) return new Uint8Array(await image.arrayBuffer());
+    }
+    throw new Error('本頁影像超過 Google OCR 的 2 MB 建議大小');
+  } finally {
+    canvas.width = canvas.height = 0;
   }
 }

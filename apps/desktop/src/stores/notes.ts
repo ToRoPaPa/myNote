@@ -161,6 +161,11 @@ export const useNotesStore = defineStore('notes', () => {
     notes.value = await api.listNotes(buildFilter(activeView.value));
   }
 
+  async function refreshAfterOcr() {
+    await Promise.all([refreshMetadata(), refreshNoteList(), refreshActiveSearch()]);
+    refreshSyncPending();
+  }
+
   async function loadActiveAttachments(noteId: string | null) {
     if (!noteId) {
       activeAttachments.value = [];
@@ -847,6 +852,7 @@ export const useNotesStore = defineStore('notes', () => {
 
   async function importFromSelection(
     selection: ImportSelectionResult,
+    extractPdfText: boolean,
   ): Promise<ImportSummary> {
     if (
       selection.upnxPaths.length === 0 &&
@@ -896,25 +902,22 @@ export const useNotesStore = defineStore('notes', () => {
       for (const pdfPath of selection.pdfPaths) {
         const base = pdfPath.split(/[/\\]/).pop() ?? '匯入的 PDF';
         const fallbackTitle = base.replace(/\.pdf$/i, '') || '匯入的 PDF';
-        const buf = await api.readImportPdfBytes(pdfPath);
-        const extracted = await extractPdfContent(new Uint8Array(buf), fallbackTitle);
-
-        const created = await api.createNote({
+        let title = fallbackTitle;
+        let contentHtml: string | undefined;
+        if (extractPdfText) {
+          const buf = await api.readImportPdfBytes(pdfPath);
+          const extracted = await extractPdfContent(new Uint8Array(buf), fallbackTitle);
+          title = extracted.title;
+          contentHtml = extracted.hasText ? extracted.contentHtml : undefined;
+        }
+        lastCreated = await api.importPdfNote(pdfPath, {
           notebookId: defaultNotebookId,
-          title: extracted.title,
-          contentHtml: extracted.contentHtml,
-          contentPlain: htmlToPlainText(extracted.contentHtml),
-          editorMode: 'wysiwyg',
+          title,
+          contentHtml,
+          contentPlain: contentHtml && htmlToPlainText(contentHtml),
         });
         notesImported += 1;
-        lastCreated = created;
-
-        try {
-          await api.saveAttachmentFromPath(created.id, pdfPath);
-          attachmentsImported += 1;
-        } catch {
-          // Keep imported note even if original PDF attachment save fails
-        }
+        attachmentsImported += 1;
       }
 
       for (const item of selection.notes) {
@@ -1015,14 +1018,14 @@ export const useNotesStore = defineStore('notes', () => {
     }
   }
 
-  async function importFromPaths(paths: string[]): Promise<ImportSummary> {
+  async function importFromPaths(paths: string[], extractPdfText = false): Promise<ImportSummary> {
     const selection = await parseImportFilePaths(paths);
-    return importFromSelection(selection);
+    return importFromSelection(selection, extractPdfText);
   }
 
-  async function importFilesToNotes(): Promise<ImportSummary> {
+  async function importFilesToNotes(extractPdfText = false): Promise<ImportSummary> {
     const selection = await importNotesFromFiles();
-    return importFromSelection(selection);
+    return importFromSelection(selection, extractPdfText);
   }
 
   return {
@@ -1045,6 +1048,7 @@ export const useNotesStore = defineStore('notes', () => {
     bootstrap,
     flushPendingSave,
     reloadAfterRemoteSync,
+    refreshAfterOcr,
     selectView,
     selectNote,
     createNewNote,

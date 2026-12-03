@@ -68,7 +68,7 @@
     </header>
 
     <h1>隱私權政策 (Privacy Policy)</h1>
-    <div class="updated">最後更新日期 (Last Updated)：2026-12-02</div>
+    <div class="updated">最後更新日期 (Last Updated)：2026-12-03</div>
 
     <section class="highlight">
       <h2>1. 核心原則：零知識與無開發者伺服器 (Zero-Knowledge &amp; No Developer Servers)</h2>
@@ -82,17 +82,18 @@
 
     <section>
       <h2>2. 我們向 Google 申請的權限與用途 (Google OAuth Scopes &amp; Data Usage)</h2>
-      <p>當您選擇使用「Google Drive 雲端同步」功能時，myNote 透過 Google OAuth 2.0（含 PKCE）向您請求以下最小必要權限：</p>
+      <p>myNote 依您使用的功能請求 Google OAuth 權限。</p>
       <ul>
         <li>
-          <code>https://www.googleapis.com/auth/drive.appdata</code>：僅用於讀寫您個人 Google Drive 專屬的「應用程式隱藏資料夾（<code>appDataFolder</code>）」中的 myNote 加密同步檔案（<code>vault.json</code>、加密增量包 <code>delta_*.json</code> 與加密附件 <code>att_*.mn01</code>）。myNote <strong>無法存取或檢視</strong>您 Google Drive 中的任何其他個人檔案或資料夾。
+          <code>https://www.googleapis.com/auth/drive.appdata</code>：僅用於讀寫您個人 Google Drive 專屬的「應用程式隱藏資料夾（<code>appDataFolder</code>）」中的 myNote 加密同步檔案（<code>vault.json</code>、加密增量包 <code>delta_*.json</code> 與加密附件 <code>att_*.mn01</code>）。
         </li>
         <li>
-          <code>openid</code> 與 <code>email</code>：僅用於取得您授權登入的 Google 帳號電子郵件地址，並於桌面端介面顯示目前同步綁定的帳號身分，以便您辨識多裝置是否登入同一帳號。
+          <code>https://www.googleapis.com/auth/drive.file</code> 用於選擇性的 Google OCR。當您點選「用 Google 辨識本頁」時，myNote 會將該頁的可讀影像傳送至您的 Google Drive，轉成暫存 Google 文件並取回辨識文字。myNote 會要求刪除暫存文件。若刪除失敗，下次執行辨識時會再次清理。辨識文字會另存為本機筆記，可依您的同步設定加密同步。
         </li>
       </ul>
+      <p>Google Drive 帳號資訊用來確認 OCR 授權與同步使用同一帳號。</p>
       <p>
-        <strong>English Summary:</strong> myNote requests only <code>drive.appdata</code> (restricted exclusively to myNote's hidden application data folder; myNote cannot see or access any other Google Drive files), <code>openid</code>, and <code>email</code> (solely to display the signed-in account email in the desktop app UI).
+        Sync uses <code>drive.appdata</code>. Optional OCR requests <code>drive.file</code> when you choose to recognize a PDF page. Google processes a readable image of that page in a temporary Google Doc. myNote retrieves the text and requests deletion of the temporary document. Cleanup is retried on the next OCR run.
       </p>
     </section>
 
@@ -100,7 +101,7 @@
       <h2>3. 端對端加密保護 (End-to-End Encryption)</h2>
       <ul>
         <li>在上傳至 Google Drive <code>appDataFolder</code>（或您自行部署的 Cloudflare Workers）之前，所有筆記標題、內文、筆記本名稱、標籤與附件皆會先於本機端使用您的主密碼經 Argon2id 派生金鑰，並以 <strong>XChaCha20-Poly1305</strong> 加密。</li>
-        <li>Google Drive 僅保存加密後的密文；未經您的主密碼或救援金鑰（<code>MNK1-...</code>），任何第三方（包含 Google 與開發者）皆無法解密您的筆記資料。</li>
+        <li>Google Drive 的同步資料夾僅保存加密後的密文；未經您的主密碼或救援金鑰（<code>MNK1-...</code>），任何第三方（包含 Google 與開發者）皆無法解密您的筆記資料。</li>
       </ul>
     </section>
 
@@ -120,7 +121,7 @@
         including the <strong>Limited Use requirements</strong>.
       </p>
       <ul>
-        <li>Google API data is used strictly to provide user-facing encrypted note synchronization inside the myNote desktop application.</li>
+        <li>Google API data is used strictly to provide encrypted note synchronization and user-initiated PDF page OCR inside the myNote desktop application.</li>
         <li>myNote does not transfer Google user data to third parties, does not use it for advertising, and does not use Google Workspace or Google API data to train generalized AI/ML models.</li>
       </ul>
     </section>
