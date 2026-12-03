@@ -3,6 +3,10 @@ name: Release
 on:
   workflow_dispatch:
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   test-gate:
     runs-on: ubuntu-22.04
@@ -140,6 +144,29 @@ jobs:
         with:
           projectPath: apps/desktop
           releaseId: ${{ needs.create-release.outputs.release_id }}
-          includeUpdaterJson: true
-          updaterJsonPreferNsis: true
+          includeUpdaterJson: false
           args: ${{ matrix.args }}
+
+  updater-manifest:
+    needs: [create-release, build-desktop]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify signed bundles and upload one complete updater manifest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_ID: ${{ needs.create-release.outputs.release_id }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y minisign
+          work=$(mktemp -d)
+          gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" > "$work/release.json"
+          tag=$(jq -er '.tag_name' "$work/release.json")
+          gh release download "$tag" --dir "$work/assets" --pattern 'myNote*'
+          python3 .github/scripts/build-updater-manifest.py "$work/release.json" "$work/assets" "$work/latest.json" --repository "$GITHUB_REPOSITORY"
+          gh release upload "$tag" "$work/latest.json" --clobber
+          gh release download "$tag" --pattern latest.json --dir "$work/check"
+          cmp "$work/latest.json" "$work/check/latest.json"
