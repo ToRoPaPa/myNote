@@ -14,6 +14,8 @@ vi.mock('@/api/tauri', () => ({
   listNotes: vi.fn(),
   listNotebooks: vi.fn(),
   listTags: vi.fn(),
+  searchNotes: vi.fn(),
+  trashNote: vi.fn(),
 }));
 vi.mock('./sync', () => ({ useSyncStore: () => ({ refreshStatus: vi.fn() }) }));
 
@@ -143,4 +145,32 @@ it('imports the original PDF by default without decoding its text layer', async 
     title: '[File]', contentHtml: undefined,
   }));
   expect(api.readImportPdfBytes).not.toHaveBeenCalled();
+});
+
+it('keeps the open note when moving a different search result to the trash', async () => {
+  setActivePinia(createPinia());
+  const store = useNotesStore();
+  store.activeNote = note('open');
+  store.searchQuery = 'query';
+  const remainingHit = {
+    noteId: 'remaining',
+    notebookId: null,
+    title: 'Remaining',
+    snippet: 'query',
+    updatedAt: '',
+    isPinned: false,
+    isTrashed: false,
+  };
+  store.searchHits = [{ ...remainingHit, noteId: 'remove' }, remainingHit];
+  vi.mocked(api.trashNote).mockResolvedValue(undefined);
+  vi.mocked(api.listNotes).mockResolvedValue([]);
+  vi.mocked(api.listNotebooks).mockResolvedValue([]);
+  vi.mocked(api.listTags).mockResolvedValue([]);
+  vi.mocked(api.searchNotes).mockResolvedValue([remainingHit]);
+
+  await store.batchTrashNotes(['remove']);
+
+  expect(api.trashNote).toHaveBeenCalledWith('remove');
+  expect(store.searchHits).toEqual([remainingHit]);
+  expect(store.activeNote.id).toBe('open');
 });

@@ -406,6 +406,7 @@ pub fn run() {
             commands::list_notes,
             commands::get_note,
             commands::create_note,
+            commands::merge_notes,
             commands::update_note,
             commands::trash_note,
             commands::restore_note,
@@ -418,6 +419,8 @@ pub fn run() {
             commands::list_note_revisions,
             commands::create_note_revision,
             commands::search_notes,
+            #[cfg(target_os = "linux")]
+            commands::read_clipboard_image,
             commands::save_attachment_bytes,
             commands::save_attachment_from_path,
             commands::list_note_attachments,

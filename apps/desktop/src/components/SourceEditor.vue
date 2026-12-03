@@ -6,6 +6,7 @@ import { Decoration, type DecorationSet } from '@codemirror/view';
 import { markdown } from '@codemirror/lang-markdown';
 import { html } from '@codemirror/lang-html';
 import { oneDark } from '@codemirror/theme-one-dark';
+import { pastedFiles } from '@/utils/clipboard';
 import { findTextMatches, type TextMatchRange } from '@/utils/editorTools';
 
 interface SearchSpec {
@@ -90,6 +91,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   'update:modelValue': [value: string];
   searchStats: [total: number, activeIndex: number];
+  attachFiles: [files: File[] | Promise<File[]>];
 }>();
 
 const containerEl = ref<HTMLDivElement | null>(null);
@@ -138,6 +140,16 @@ onMounted(() => {
       themeCompartment.of(props.dark ? oneDark : []),
       readOnlyCompartment.of(EditorState.readOnly.of(Boolean(props.readOnly))),
       searchField,
+      EditorView.domEventHandlers({
+        paste(event) {
+          if (props.readOnly) return false;
+          const files = pastedFiles(event.clipboardData);
+          if (!files) return false;
+          event.preventDefault();
+          emit('attachFiles', files);
+          return true;
+        },
+      }),
       EditorView.updateListener.of((update) => {
         if (update.docChanged) {
           if (!suppressingUpdate) {
@@ -298,7 +310,13 @@ function scrollToLine(lineNumber: number) {
   });
 }
 
+function insertText(text: string) {
+  if (!view || props.readOnly) return;
+  view.dispatch(view.state.replaceSelection(text), { userEvent: 'input.paste' });
+}
+
 defineExpose({
+  insertText,
   setSearch,
   stepSearch,
   replaceCurrent,

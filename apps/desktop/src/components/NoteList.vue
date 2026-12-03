@@ -7,6 +7,7 @@ import {
   CheckSquare,
   ChevronDown,
   FolderInput,
+  GitMerge,
   Inbox,
   Pin,
   RotateCcw,
@@ -19,6 +20,7 @@ import type { NoteListItem, SearchHit } from '@mynote/shared';
 import { useNotesStore } from '@/stores/notes';
 import { useUiStore, type NoteSortField } from '@/stores/ui';
 import { formatRelativeTimeZh, sanitizeSnippet } from '@/utils/content';
+import MergeNotesModal from './MergeNotesModal.vue';
 
 const emit = defineEmits<{
   requestBatchDeletePermanent: [ids: string[], onDone: () => void];
@@ -52,6 +54,8 @@ const batchBusy = ref(false);
 const batchMoveMenuOpen = ref(false);
 const batchTagMenuOpen = ref(false);
 const batchTagInput = ref('');
+const mergeNotes = ref<{ id: string; title: string }[] | null>(null);
+const mergeError = ref<string | null>(null);
 
 const isSearchActive = computed(() => notesStore.searchQuery.trim().length > 0);
 
@@ -351,6 +355,47 @@ async function handleBatchAddTag(rawName: string) {
   } catch (err) {
     uiStore.showToast(
       `批次加標籤失敗：${err instanceof Error ? err.message : String(err)}`,
+      'error',
+    );
+  } finally {
+    batchBusy.value = false;
+  }
+}
+
+function openMergeNotes() {
+  const selected = rows.value
+    .filter((entry) => selectedIds.value.has(entry.id))
+    .map((entry) => ({ id: entry.id, title: entry.data.title || '未命名筆記' }));
+  if (selected.length < 2 || batchBusy.value) return;
+  mergeError.value = null;
+  mergeNotes.value = selected;
+}
+
+async function handleMergeNotes(ids: string[]) {
+  if (batchBusy.value) return;
+  batchBusy.value = true;
+  mergeError.value = null;
+  try {
+    await notesStore.batchMergeNotes(ids);
+    mergeNotes.value = null;
+    exitMultiSelect();
+    uiStore.showToast(`已合併 ${ids.length} 篇筆記`, 'success');
+  } catch (err) {
+    mergeError.value = err instanceof Error ? err.message : String(err);
+  } finally {
+    batchBusy.value = false;
+  }
+}
+
+async function handleTrashNote(id: string) {
+  if (batchBusy.value) return;
+  batchBusy.value = true;
+  try {
+    await notesStore.batchTrashNotes([id]);
+    uiStore.showToast('已移至垃圾桶');
+  } catch (err) {
+    uiStore.showToast(
+      `移至垃圾桶失敗：${err instanceof Error ? err.message : String(err)}`,
       'error',
     );
   } finally {
@@ -668,6 +713,16 @@ defineExpose({ focusSearch });
           </div>
         </div>
 
+        <button
+          type="button"
+          :disabled="selectedCount < 2 || batchBusy"
+          class="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-elevated)] hover:bg-[var(--surface-hover)] px-2 py-1 text-[11px] font-medium text-[var(--ink-primary)] disabled:opacity-40 cursor-pointer"
+          @click="openMergeNotes"
+        >
+          <GitMerge class="h-3 w-3" aria-hidden="true" />
+          <span>合併</span>
+        </button>
+
         <!-- Batch Trash -->
         <button
           type="button"
@@ -676,7 +731,7 @@ defineExpose({ focusSearch });
           @click="handleBatchTrash()"
         >
           <Trash2 class="h-3 w-3" />
-          <span>移至垃圾桶</span>
+          <span>刪除</span>
         </button>
       </div>
 
@@ -730,7 +785,7 @@ defineExpose({ focusSearch });
         <div
           v-for="(entry, idx) in visibleWindow.items"
           :key="entry.id"
-          class="absolute left-0 right-0 px-2 py-0.5"
+          class="group absolute left-0 right-0 px-2 py-0.5"
           :style="{
             top: `${(visibleWindow.start + idx) * ITEM_HEIGHT}px`,
             height: `${ITEM_HEIGHT}px`,
@@ -751,7 +806,10 @@ defineExpose({ focusSearch });
               class="absolute left-0 top-2 bottom-2 w-[3px] rounded-r-full bg-[var(--accent)]"
             />
 
-            <div class="flex items-center justify-between gap-1.5">
+            <div
+              class="flex items-center justify-between gap-1.5"
+              :class="{ 'pr-8': !multiSelectMode && !entry.data.isTrashed }"
+            >
               <div class="flex items-center gap-1.5 min-w-0">
                 <span
                   v-if="multiSelectMode"
@@ -803,8 +861,27 @@ defineExpose({ focusSearch });
               <span v-if="entry.data.isTrashed" class="text-rose-500">位於垃圾桶</span>
             </div>
           </button>
+          <button
+            v-if="!multiSelectMode && !entry.data.isTrashed"
+            type="button"
+            class="absolute right-4 top-2 flex h-7 w-7 items-center justify-center rounded-md text-[var(--ink-muted)] opacity-0 pointer-events-none transition group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:pointer-events-auto hover:bg-[var(--surface-hover)] hover:text-rose-500 focus-visible:text-rose-500 cursor-pointer disabled:cursor-wait"
+            :disabled="batchBusy"
+            :aria-label="`將「${entry.data.title || '未命名筆記'}」移至垃圾桶`"
+            title="移至垃圾桶"
+            @click="handleTrashNote(entry.id)"
+          >
+            <Trash2 class="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
         </div>
       </div>
     </div>
+    <MergeNotesModal
+      v-if="mergeNotes"
+      :notes="mergeNotes"
+      :busy="batchBusy"
+      :error="mergeError"
+      @close="mergeNotes = null"
+      @merge="handleMergeNotes"
+    />
   </section>
 </template>

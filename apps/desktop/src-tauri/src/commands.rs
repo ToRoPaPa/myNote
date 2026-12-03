@@ -148,6 +148,16 @@ pub fn create_notebook(
 }
 
 #[tauri::command]
+pub async fn merge_notes(state: State<'_, AppState>, note_ids: Vec<String>) -> Result<Note, AppError> {
+    for id in &note_ids {
+        sync::download_note_attachments(&state, id).await?;
+    }
+    let note = lock_db(&state)?.merge_notes(&note_ids, &state.attachments_dir)?;
+    state.trigger_sync_soon();
+    Ok(note)
+}
+
+#[tauri::command]
 pub fn update_notebook(
     state: State<'_, AppState>,
     input: UpdateNotebookInput,
@@ -326,6 +336,31 @@ pub fn search_notes(
 // -----------------------------------------------------------------------------
 // Attachments & Web Clipper
 // -----------------------------------------------------------------------------
+
+#[cfg(target_os = "linux")]
+#[tauri::command]
+pub async fn read_clipboard_image(app: AppHandle) -> Result<tauri::ipc::Response, AppError> {
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    app.run_on_main_thread(move || {
+        let clipboard = gtk::Clipboard::get(&gtk::gdk::SELECTION_CLIPBOARD);
+        clipboard.request_image(move |_, image| {
+            let result = match image {
+                Some(image) => image.save_to_bufferv("png", &[]).map_err(|err| {
+                    AppError::Internal(format!("無法讀取剪貼簿圖片：{err}"))
+                }),
+                None => Ok(Vec::new()),
+            };
+            let _ = sender.send(result);
+        });
+    })
+    .map_err(|err| AppError::Internal(err.to_string()))?;
+
+    let bytes = tokio::time::timeout(std::time::Duration::from_secs(5), receiver)
+        .await
+        .map_err(|_| AppError::Internal("等待剪貼簿圖片逾時".into()))?
+        .map_err(|err| AppError::Internal(err.to_string()))??;
+    Ok(tauri::ipc::Response::new(bytes))
+}
 
 #[tauri::command]
 pub fn save_attachment_bytes(

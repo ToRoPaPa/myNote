@@ -54,6 +54,7 @@ import {
   type HeadingOutlineItem,
 } from '@/utils/editorTools';
 import { exportNoteToFile, exportNoteToPdf } from '@/utils/io';
+import { clipboardFilename } from '@/utils/clipboard';
 import WysiwygEditor from './WysiwygEditor.vue';
 import RevisionModal from './RevisionModal.vue';
 import AttachmentBar from './AttachmentBar.vue';
@@ -85,6 +86,7 @@ const selectedPdf = computed(() => pdfAttachments.value.find((att) =>
 ));
 
 interface SourceEditorExpose {
+  insertText: (text: string) => void;
   setSearch: (
     query: string,
     caseSensitive: boolean,
@@ -524,18 +526,23 @@ async function handlePickAttachment() {
   }
 }
 
-async function handleAttachFiles(files: File[]) {
-  if (!notesStore.activeNote || notesStore.activeNote.isTrashed) return;
+async function handleAttachFiles(input: File[] | Promise<File[]>) {
+  const note = notesStore.activeNote;
+  if (!note || note.isTrashed) return;
+  const origin = noteKey.value;
   try {
+    const files = await input;
+    if (files.length === 0) return;
     for (const file of files) {
       const bytes = new Uint8Array(await file.arrayBuffer());
-      const att = await notesStore.uploadAttachmentBytes(
-        file.name || 'image.png',
+      const attachment = await notesStore.uploadAttachmentBytes(
+        note.id,
+        file.name || clipboardFilename(file.type),
         bytes,
         file.type || undefined,
       );
-      if (att && att.mimeType.startsWith('image/') && currentMode.value === 'wysiwyg') {
-        wysiwygRef.value?.insertImage(att.mediaUrl, att.filename);
+      if (attachment.mimeType.startsWith('image/') && noteKey.value === origin) {
+        insertPastedImage(attachment);
       }
     }
     uiStore.showToast(`已儲存 ${files.length} 個附件至本機`, 'success');
@@ -545,6 +552,22 @@ async function handleAttachFiles(files: File[]) {
       'error',
     );
   }
+}
+
+function insertPastedImage(attachment: AttachmentWithUrl) {
+  if (currentMode.value === 'wysiwyg') {
+    wysiwygRef.value?.insertImage(attachment.mediaUrl, attachment.filename);
+    return;
+  }
+  if (currentMode.value === 'markdown') {
+    const alt = attachment.filename.replace(/[\r\n]/g, ' ').replace(/[\\[\]]/g, '\\$&');
+    sourceEditorRef.value?.insertText(`![${alt}](${attachment.mediaUrl})`);
+    return;
+  }
+  const image = document.createElement('img');
+  image.src = attachment.mediaUrl;
+  image.alt = attachment.filename;
+  sourceEditorRef.value?.insertText(image.outerHTML);
 }
 
 function handleInsertAttachmentImage(att: AttachmentWithUrl) {
@@ -1159,6 +1182,7 @@ async function openSourceUrl(url: string) {
             :dark="uiStore.isDark"
             :read-only="notesStore.activeNote.isTrashed"
             @update:model-value="onSourceChange"
+            @attach-files="handleAttachFiles"
             @search-stats="
               (total, idx) => {
                 findTotal = total;
@@ -1183,6 +1207,7 @@ async function openSourceUrl(url: string) {
                 :dark="uiStore.isDark"
                 :read-only="notesStore.activeNote.isTrashed"
                 @update:model-value="onSourceChange"
+                @attach-files="handleAttachFiles"
                 @search-stats="
                   (total, idx) => {
                     findTotal = total;

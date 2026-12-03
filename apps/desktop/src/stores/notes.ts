@@ -172,6 +172,7 @@ export const useNotesStore = defineStore('notes', () => {
       return;
     }
     const list = await api.listNoteAttachments(noteId);
+    if (activeNote.value?.id !== noteId) return;
     activeAttachments.value = list;
 
     if (list.some((att) => att.syncStatus === 'remote')) {
@@ -179,7 +180,8 @@ export const useNotesStore = defineStore('notes', () => {
         .downloadNoteAttachments(noteId)
         .then(async (downloaded) => {
           if (downloaded > 0 && activeNote.value?.id === noteId) {
-            activeAttachments.value = await api.listNoteAttachments(noteId);
+            const refreshed = await api.listNoteAttachments(noteId);
+            if (activeNote.value?.id === noteId) activeAttachments.value = refreshed;
           }
         })
         .catch(() => {});
@@ -535,6 +537,23 @@ export const useNotesStore = defineStore('notes', () => {
     return { count: updatedCount, tagName: tag.name };
   }
 
+  async function batchMergeNotes(noteIds: string[]) {
+    await flushPendingSave();
+    const note = await api.mergeNotes(noteIds);
+    refreshSyncPending();
+    try {
+      await Promise.all([
+        refreshNoteList(),
+        refreshMetadata(),
+        refreshActiveSearch(),
+        setActiveNoteAndLoad(note),
+      ]);
+    } catch (err) {
+      runtimeError.value = err instanceof Error ? err.message : String(err);
+    }
+    return note;
+  }
+
   async function batchTrashNotes(noteIds: string[]): Promise<number> {
     const uniqueIds = Array.from(new Set(noteIds));
     if (uniqueIds.length === 0) return 0;
@@ -543,7 +562,9 @@ export const useNotesStore = defineStore('notes', () => {
       await api.trashNote(id);
     }
     await Promise.all([refreshNoteList(), refreshMetadata(), refreshActiveSearch()]);
-    await reconcileActiveNoteAfterBatch(new Set(uniqueIds), true);
+    if (!activeNote.value || uniqueIds.includes(activeNote.value.id)) {
+      await reconcileActiveNoteAfterBatch(new Set(uniqueIds), true);
+    }
     refreshSyncPending();
     return uniqueIds.length;
   }
@@ -698,18 +719,13 @@ export const useNotesStore = defineStore('notes', () => {
   }
 
   async function uploadAttachmentBytes(
+    noteId: string,
     filename: string,
     bytes: Uint8Array,
     mimeType?: string,
-  ): Promise<AttachmentWithUrl | null> {
-    if (!activeNote.value) return null;
-    const created = await api.saveAttachmentBytes(
-      activeNote.value.id,
-      filename,
-      bytes,
-      mimeType,
-    );
-    await loadActiveAttachments(activeNote.value.id);
+  ): Promise<AttachmentWithUrl> {
+    const created = await api.saveAttachmentBytes(noteId, filename, bytes, mimeType);
+    if (activeNote.value?.id === noteId) await loadActiveAttachments(noteId);
     refreshSyncPending();
     return created;
   }
@@ -1061,6 +1077,7 @@ export const useNotesStore = defineStore('notes', () => {
     batchMoveNotesToNotebook,
     batchAddTagToNotes,
     batchTrashNotes,
+    batchMergeNotes,
     batchRestoreNotes,
     batchDeleteNotesPermanently,
     createNotebook,

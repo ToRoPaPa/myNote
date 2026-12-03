@@ -1,13 +1,16 @@
 use std::collections::HashSet;
+use std::path::Path;
 
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use chrono::Utc;
 use rusqlite::{params, params_from_iter, OptionalExtension, Row, Transaction};
 use uuid::Uuid;
 
+use crate::attachments::is_valid_sha256;
 use crate::crypto::generate_dek;
 use crate::db::Database;
 use crate::error::AppError;
+use crate::importer::escape_html_text;
 use crate::models::{
     AppStatus, Attachment, CreateNoteInput, CreateNotebookInput, CreateTagInput, Note, NoteFilter,
     NoteListItem, NoteRevision, Notebook, SearchHit, Tag, UpdateNoteInput, UpdateNotebookInput,
@@ -510,6 +513,17 @@ impl Database {
         if let Some(ref nb_id) = input.notebook_id {
             self.ensure_notebook_exists(nb_id)?;
         }
+        let tx = self.conn.transaction()?;
+        let id = Self::insert_note_tx(&tx, input)?;
+        if let Some(pdf) = pdf {
+            insert_attachment(&tx, &id, pdf.sha256, pdf.filename, "application/pdf", pdf.size_bytes, pdf.local_path)?;
+        }
+
+        tx.commit()?;
+        self.get_note(&id)
+    }
+
+    fn insert_note_tx(tx: &Transaction<'_>, input: CreateNoteInput) -> Result<String, AppError> {
         let editor_mode = input.editor_mode.unwrap_or_else(|| "wysiwyg".to_string());
         validate_editor_mode(&editor_mode)?;
 
@@ -529,7 +543,6 @@ impl Database {
             None
         };
 
-        let tx = self.conn.transaction()?;
         tx.execute(
             "INSERT INTO notes
                 (id, notebook_id, title, content_html, content_plain, excerpt, editor_mode,
@@ -552,16 +565,89 @@ impl Database {
             ],
         )?;
 
-        upsert_note_fts(&tx, &id, &title, &content_plain)?;
+        upsert_note_fts(tx, &id, &title, &content_plain)?;
 
         if let Some(tag_ids) = input.tag_ids {
-            replace_note_tags_tx(&tx, &id, &tag_ids)?;
+            replace_note_tags_tx(tx, &id, &tag_ids)?;
         }
 
-        if let Some(pdf) = pdf {
-            insert_attachment(&tx, &id, pdf.sha256, pdf.filename, "application/pdf", pdf.size_bytes, pdf.local_path)?;
+        Ok(id)
+    }
+
+    pub fn merge_notes(
+        &mut self,
+        note_ids: &[String],
+        attachments_dir: &Path,
+    ) -> Result<Note, AppError> {
+        let unique: HashSet<_> = note_ids.iter().collect();
+        if note_ids.len() < 2 || unique.len() != note_ids.len() {
+            return Err(AppError::InvalidInput("請選擇至少兩篇不同的筆記".into()));
         }
 
+        let mut input = CreateNoteInput::default();
+        let mut html = Vec::new();
+        let mut plain = Vec::new();
+        let mut tag_ids = HashSet::new();
+        let mut attachments = Vec::new();
+        let mut seen_hashes = HashSet::new();
+        for (index, id) in note_ids.iter().enumerate() {
+            let note = self.get_note(id)?;
+            if note.is_trashed {
+                return Err(AppError::InvalidInput("請先還原要合併的筆記".into()));
+            }
+            let title = match note.title.trim() {
+                "" => "未命名筆記",
+                title => title,
+            };
+            if index == 0 {
+                input.title = Some(format!("{title}（合併）"));
+                input.notebook_id = note.notebook_id;
+                input.is_pinned = Some(note.is_pinned);
+            }
+            html.push(format!(
+                "<h2>{}</h2>\n{}",
+                escape_html_text(title),
+                note.content_html
+            ));
+            plain.push(format!("{title}\n{}", note.content_plain));
+            tag_ids.extend(note.tags.into_iter().map(|tag| tag.id));
+
+            for att in self.list_note_attachments(id)? {
+                let hash = att.sha256.to_lowercase();
+                if !seen_hashes.insert(hash.clone()) {
+                    continue;
+                }
+                if !is_valid_sha256(&hash) || !attachments_dir.join(&hash).is_file() {
+                    return Err(AppError::InvalidInput(format!(
+                        "附件「{}」尚未下載或找不到，請先同步附件再合併",
+                        att.filename
+                    )));
+                }
+                attachments.push(att);
+            }
+        }
+
+        if let Some(ref id) = input.notebook_id {
+            self.ensure_notebook_exists(id)?;
+        }
+        input.content_html = Some(html.join("\n<hr>\n"));
+        input.content_plain = Some(plain.join("\n\n"));
+        input.tag_ids = Some(tag_ids.into_iter().collect());
+
+        let tx = self.conn.transaction()?;
+        let id = Self::insert_note_tx(&tx, input)?;
+        for att in attachments {
+            let hash = att.sha256.to_lowercase();
+            insert_attachment(
+                &tx,
+                &id,
+                &hash,
+                &att.filename,
+                &att.mime_type,
+                att.size_bytes,
+                &attachments_dir.join(&hash).to_string_lossy(),
+            )?;
+        }
         tx.commit()?;
         self.get_note(&id)
     }
@@ -1205,6 +1291,87 @@ fn replace_note_tags_tx(
 mod tests {
     use super::*;
     use crate::db::migrations::run_migrations;
+
+    #[test]
+    fn merge_notes_follows_requested_order_and_copies_attachments_and_tags() {
+        let mut db = Database::open_in_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let notebook = db
+            .create_notebook(CreateNotebookInput {
+                name: "來源筆記本".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let tag = db
+            .create_tag(CreateTagInput {
+                name: "來源標籤".into(),
+                color: None,
+            })
+            .unwrap();
+        let first = db
+            .create_note(CreateNoteInput {
+                title: Some("第一篇".into()),
+                content_html: Some("<p><strong>原本格式</strong></p>".into()),
+                content_plain: Some("原本格式".into()),
+                tag_ids: Some(vec![tag.id.clone()]),
+                ..Default::default()
+            })
+            .unwrap();
+        let second = db
+            .create_note(CreateNoteInput {
+                title: Some("第二篇 <摘要>".into()),
+                notebook_id: Some(notebook.id.clone()),
+                ..Default::default()
+            })
+            .unwrap();
+        let data = b"test attachment";
+        let hash = crate::crypto::sha256_hex(data).to_lowercase();
+        let path = dir.path().join(&hash);
+        let original = db
+            .insert_or_get_attachment(
+                &first.id,
+                &hash,
+                "附件.txt",
+                "text/plain",
+                data.len() as i64,
+                &path.to_string_lossy(),
+            )
+            .unwrap();
+        db.insert_or_get_attachment(
+            &second.id,
+            &hash,
+            "附件.txt",
+            "text/plain",
+            data.len() as i64,
+            &path.to_string_lossy(),
+        )
+        .unwrap();
+        let order = [second.id.clone(), first.id.clone()];
+
+        assert!(db.merge_notes(&order, dir.path()).is_err());
+        assert_eq!(db.list_notes(NoteFilter::default()).unwrap().len(), 2);
+        std::fs::write(&path, data).unwrap();
+
+        let merged = db.merge_notes(&order, dir.path()).unwrap();
+        assert_eq!(merged.title, "第二篇 <摘要>（合併）");
+        assert_eq!(merged.notebook_id, Some(notebook.id));
+        assert_eq!(merged.tags[0].id, tag.id);
+        assert_eq!(
+            merged.content_html,
+            "<h2>第二篇 &lt;摘要&gt;</h2>\n\n<hr>\n<h2>第一篇</h2>\n<p><strong>原本格式</strong></p>"
+        );
+        let attachments = db.list_note_attachments(&merged.id).unwrap();
+        assert_eq!(attachments.len(), 1);
+        assert_eq!(attachments[0].sha256, hash);
+        assert_ne!(attachments[0].id, original.id);
+        assert!(db
+            .search_notes("原本格式", false, None, 10)
+            .unwrap()
+            .iter()
+            .any(|hit| hit.note_id == merged.id));
+        assert_eq!(db.get_note(&first.id).unwrap(), first);
+        assert_eq!(db.get_note(&second.id).unwrap(), second);
+    }
 
     #[test]
     fn pdf_note_commits_together_with_its_original_attachment() {

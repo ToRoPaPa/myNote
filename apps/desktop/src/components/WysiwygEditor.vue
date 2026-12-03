@@ -52,6 +52,7 @@ import {
   sanitizeHtml,
   toWebviewMediaUrl,
 } from '@/utils/content';
+import { pastedFiles } from '@/utils/clipboard';
 import { findTextMatches, type TextMatchRange } from '@/utils/editorTools';
 
 interface SearchPluginState {
@@ -197,7 +198,7 @@ const emit = defineEmits<{
   markdownPasted: [];
   requestLink: [currentHref: string];
   requestAttachment: [];
-  attachFiles: [files: File[]];
+  attachFiles: [files: File[] | Promise<File[]>];
   previewImage: [src: string, alt: string];
   searchStats: [total: number, activeIndex: number];
 }>();
@@ -248,18 +249,21 @@ const editor = useEditor({
     SearchHighlightExtension,
   ],
   editorProps: {
+    handleDOMEvents: {
+      paste: (_view, event) => {
+        if (props.editable === false) return false;
+        const files = pastedFiles(event.clipboardData);
+        if (!files) return false;
+        event.preventDefault();
+        emit('attachFiles', files);
+        return true;
+      },
+    },
     transformPastedHTML: (html) => cleanPastedHtml(html),
     handlePaste: (_view, event) => {
       if (props.editable === false) return false;
       const clipboard = event.clipboardData;
       if (!clipboard) return false;
-
-      const files = Array.from(clipboard.files ?? []);
-      if (files.length > 0) {
-        event.preventDefault();
-        emit('attachFiles', files);
-        return true;
-      }
 
       const plain = clipboard.getData('text/plain');
       const html = clipboard.getData('text/html');

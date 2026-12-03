@@ -188,7 +188,7 @@ fn strip_script_tags(html: &str) -> String {
     out
 }
 
-pub(super) fn escape_html_text(text: &str) -> String {
+pub(crate) fn escape_html_text(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
