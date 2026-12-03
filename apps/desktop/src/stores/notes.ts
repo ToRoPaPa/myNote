@@ -11,6 +11,7 @@ import type {
   NoteRevision,
   SearchHit,
   Tag,
+  UpdateNoteInput,
 } from '@mynote/shared';
 import * as api from '@/api/tauri';
 import { htmlToPlainText, normalizeMediaUrlsForStorage } from '@/utils/content';
@@ -63,15 +64,8 @@ export const useNotesStore = defineStore('notes', () => {
 
   let saveTimer: ReturnType<typeof setTimeout> | null = null;
   let searchTimer: ReturnType<typeof setTimeout> | null = null;
-  let pendingDraft: {
-    id: string;
-    title?: string;
-    contentHtml?: string;
-    contentPlain?: string;
-    editorMode?: EditorMode;
-    notebookId?: string | null;
-    isPinned?: boolean;
-  } | null = null;
+  let pendingDraft: UpdateNoteInput | null = null;
+  let saving: Promise<void> | null = null;
 
   const isTrashView = computed(() => activeView.value.kind === 'trash');
 
@@ -189,19 +183,23 @@ export const useNotesStore = defineStore('notes', () => {
 
   async function reloadAfterRemoteSync() {
     await Promise.all([refreshMetadata(), refreshNoteList()]);
-    if (activeNote.value && !pendingDraft) {
-      try {
-        const refreshed = await api.getNote(activeNote.value.id);
-        await setActiveNoteAndLoad(refreshed);
-      } catch {
-        const fallback =
-          notes.value.length > 0 ? await api.getNote(notes.value[0].id) : null;
-        await setActiveNoteAndLoad(fallback);
-      }
+    const previous = activeNote.value;
+    if (!previous || pendingDraft) return;
+
+    let refreshed: Note | null;
+    try {
+      refreshed = await api.getNote(previous.id);
+    } catch {
+      if (activeNote.value !== previous) return;
+      refreshed = notes.value.length > 0 ? await api.getNote(notes.value[0].id) : null;
     }
+    if (activeNote.value === previous) await setActiveNoteAndLoad(refreshed);
   }
 
   async function setActiveNoteAndLoad(note: Note | null) {
+    // The user can keep typing while the next note is being fetched.
+    if (pendingDraft && note?.id === pendingDraft.id) return;
+    while (pendingDraft) await flushPendingSave();
     activeNote.value = note;
     await loadActiveAttachments(note?.id ?? null);
   }
@@ -222,26 +220,35 @@ export const useNotesStore = defineStore('notes', () => {
     }
   }
 
+  async function saveDraft(draft: UpdateNoteInput) {
+    saveState.value = 'saving';
+    try {
+      const updated = await api.updateNote(draft);
+      if (pendingDraft === draft) {
+        pendingDraft = null;
+        if (activeNote.value?.id === updated.id) activeNote.value = updated;
+        syncListItemFromNote(updated);
+        saveState.value = 'saved';
+      }
+      refreshSyncPending();
+    } catch (err) {
+      saveState.value = 'error';
+      throw err;
+    }
+  }
+
   async function flushPendingSave() {
     if (saveTimer) {
       clearTimeout(saveTimer);
       saveTimer = null;
     }
-    const draft = pendingDraft;
-    if (!draft) return;
-    pendingDraft = null;
-    saveState.value = 'saving';
-    try {
-      const updated = await api.updateNote(draft);
-      if (activeNote.value?.id === updated.id) {
-        activeNote.value = updated;
+    while (pendingDraft) {
+      if (!saving) {
+        saving = saveDraft(pendingDraft).finally(() => {
+          saving = null;
+        });
       }
-      syncListItemFromNote(updated);
-      saveState.value = 'saved';
-      refreshSyncPending();
-    } catch (err) {
-      saveState.value = 'error';
-      throw err;
+      await saving;
     }
   }
 
@@ -290,7 +297,6 @@ export const useNotesStore = defineStore('notes', () => {
     if (activeNote.value?.id === id) return;
     await flushPendingSave();
     await setActiveNoteAndLoad(await api.getNote(id));
-    saveState.value = 'saved';
   }
 
   async function createNewNote(initial?: {
@@ -319,7 +325,6 @@ export const useNotesStore = defineStore('notes', () => {
     });
     await Promise.all([refreshNoteList(), refreshMetadata()]);
     await setActiveNoteAndLoad(created);
-    saveState.value = 'saved';
     refreshSyncPending();
     return created;
   }
@@ -365,7 +370,8 @@ export const useNotesStore = defineStore('notes', () => {
     saveState.value = 'dirty';
     if (saveTimer) clearTimeout(saveTimer);
     saveTimer = setTimeout(() => {
-      void flushPendingSave();
+      // The editor exposes the retained draft and retry action through saveState.
+      void flushPendingSave().catch(() => {});
     }, 500);
   }
 

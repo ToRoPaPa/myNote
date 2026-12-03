@@ -256,7 +256,8 @@ function handleKeydown(e: KeyboardEvent) {
     e.preventDefault();
     void notesStore
       .flushPendingSave()
-      .then(() => uiStore.showToast('筆記已儲存', 'success', 1400));
+      .then(() => uiStore.showToast('筆記已儲存', 'success', 1400))
+      .catch((err) => uiStore.showToast(`儲存失敗：${String(err)}`, 'error'));
   } else if (key === '\\') {
     e.preventDefault();
     uiStore.toggleFocusMode();

@@ -304,6 +304,14 @@ const availableTagsToAdd = computed(() => {
   );
 });
 
+async function retrySave() {
+  try {
+    await notesStore.flushPendingSave();
+  } catch (err) {
+    uiStore.showToast(`儲存失敗：${String(err)}`, 'error');
+  }
+}
+
 const saveIndicator = computed(() => {
   switch (notesStore.saveState) {
     case 'saving':
@@ -678,7 +686,16 @@ async function openSourceUrl(url: string) {
 
       <!-- Right Actions & Save State -->
       <div v-if="notesStore.activeNote" class="flex items-center gap-0.5">
+        <button
+          v-if="notesStore.saveState === 'error'"
+          type="button"
+          class="mr-2 text-xs text-rose-500 underline cursor-pointer"
+          @click="retrySave"
+        >
+          儲存失敗，重試
+        </button>
         <span
+          v-else
           class="mr-2 hidden sm:inline-flex items-center gap-1.5 text-[11px]"
           :class="saveIndicator.textCls"
         >

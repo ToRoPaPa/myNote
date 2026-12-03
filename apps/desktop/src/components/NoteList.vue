@@ -314,7 +314,9 @@ function handleRowClick(entry: RowEntry, event: MouseEvent) {
   }
 
   lastAnchorId.value = entry.id;
-  void notesStore.selectNote(entry.id);
+  void notesStore.selectNote(entry.id).catch((err) => {
+    uiStore.showToast(`切換筆記失敗：${String(err)}`, 'error');
+  });
 }
 
 async function handleBatchMove(notebookId: string | null, label: string) {
