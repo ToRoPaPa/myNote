@@ -50,22 +50,22 @@ function submit() {
   <Teleport to="body">
     <div
       v-if="open && config"
-      class="fixed inset-0 z-50 flex items-center justify-center bg-black/45 backdrop-blur-[1px] p-4"
+      class="fixed inset-0 z-50 flex items-center justify-center bg-black/35 backdrop-blur-[2px] p-4"
       @mousedown.self="emit('close')"
     >
-      <div class="w-full max-w-sm rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 shadow-xl p-5 space-y-4">
+      <div class="w-full max-w-sm rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] shadow-2xl p-5 space-y-4">
         <div class="flex items-start justify-between gap-2">
           <div>
-            <h3 class="text-base font-semibold text-neutral-900 dark:text-neutral-100">
+            <h3 class="text-base font-semibold text-[var(--ink-primary)]">
               {{ config.title }}
             </h3>
-            <p v-if="config.description" class="mt-1 text-xs text-neutral-500 dark:text-neutral-400">
+            <p v-if="config.description" class="mt-1 text-xs text-[var(--ink-muted)]">
               {{ config.description }}
             </p>
           </div>
           <button
             type="button"
-            class="rounded-lg p-1 text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200"
+            class="rounded-lg p-1 text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] transition cursor-pointer"
             @click="emit('close')"
           >
             <X class="h-4 w-4" />
@@ -79,24 +79,24 @@ function submit() {
             v-model="value"
             type="text"
             :placeholder="config.placeholder ?? '請輸入內容…'"
-            class="w-full rounded-xl border border-neutral-300 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            class="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-3 py-2 text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none focus:border-[var(--accent)]"
           />
 
           <div class="flex justify-end gap-2">
             <button
               type="button"
-              class="rounded-xl px-3.5 py-1.5 text-sm text-neutral-600 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800"
+              class="rounded-xl px-3.5 py-1.5 text-sm text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] transition cursor-pointer"
               @click="emit('close')"
             >
               取消
             </button>
             <button
               type="submit"
-              class="rounded-xl px-4 py-1.5 text-sm font-medium text-white transition"
+              class="rounded-xl px-4 py-1.5 text-sm font-medium text-white transition cursor-pointer"
               :class="
                 config.danger
-                  ? 'bg-rose-600 hover:bg-rose-700'
-                  : 'bg-indigo-600 hover:bg-indigo-700'
+                  ? 'bg-rose-600/90 hover:bg-rose-600'
+                  : 'bg-[var(--accent)] hover:bg-[var(--accent-hover)]'
               "
             >
               {{ config.confirmLabel ?? '確認' }}

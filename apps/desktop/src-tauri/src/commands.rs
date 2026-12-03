@@ -525,7 +525,11 @@ pub async fn sync_now(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<SyncRunSummary, AppError> {
-    let summary = sync::run_sync_once(&state).await?;
+    let app_for_progress = app.clone();
+    let cb: sync::SyncProgressCallback = Arc::new(move |ev| {
+        let _ = app_for_progress.emit("sync-progress", &ev);
+    });
+    let summary = sync::run_sync_once_with_progress(&state, Some(cb)).await?;
     let _ = app.emit("sync-updated", &summary);
     Ok(summary)
 }
@@ -648,6 +652,12 @@ pub fn detect_upnote_backups() -> Result<Vec<DetectedUpnoteBackup>, AppError> {
 #[tauri::command]
 pub fn read_import_text_file(file_path: String) -> Result<String, AppError> {
     importer::read_import_text_file(&file_path)
+}
+
+#[tauri::command]
+pub fn read_import_pdf_bytes(file_path: String) -> Result<tauri::ipc::Response, AppError> {
+    let bytes = importer::read_import_pdf_bytes(&file_path)?;
+    Ok(tauri::ipc::Response::new(bytes))
 }
 
 #[tauri::command]

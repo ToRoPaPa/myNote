@@ -8,6 +8,7 @@ use std::future::Future;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
+use std::sync::Arc;
 use std::time::Duration;
 
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
@@ -31,7 +32,7 @@ use crate::db::Database;
 use crate::error::AppError;
 use crate::models::{
     Attachment, GoogleOAuthConfigStatus, GoogleOAuthConnectResult, RemoteVaultCheck,
-    SyncRunSummary, SyncStatus, VaultSetupResult,
+    SyncProgressEvent, SyncRunSummary, SyncStatus, VaultSetupResult,
 };
 use client::{
     normalize_base_url, RemoteSyncEnvelope, RemoteSyncPushItem, RemoteVaultLoginReq,
@@ -39,8 +40,9 @@ use client::{
 };
 use gdrive::{
     build_google_auth_url, builtin_google_oauth_credentials, generate_oauth_state,
-    generate_pkce_pair, wait_for_oauth_callback, GoogleDeltaFile, GoogleDriveClient,
-    GoogleDriveError, GoogleVaultFile,
+    generate_pkce_pair, scope_contains_drive_appdata, wait_for_oauth_callback, GoogleDeltaFile,
+    GoogleDriveClient, GoogleDriveError, GoogleVaultFile, MISSING_DRIVE_SCOPE_MSG,
+    RESUMABLE_UPLOAD_THRESHOLD,
 };
 use payload::{
     decrypt_secret_string, decrypt_sync_item, encrypt_secret_string, encrypt_sync_item,
@@ -621,6 +623,12 @@ pub async fn google_oauth_connect(
             &redirect_uri,
         )
         .await?;
+
+    if let Some(ref granted) = tokens.scope {
+        if !scope_contains_drive_appdata(granted) {
+            return Err(AppError::InvalidInput(MISSING_DRIVE_SCOPE_MSG.into()));
+        }
+    }
 
     let refresh_token = tokens.refresh_token.ok_or_else(|| {
         AppError::InvalidInput(
@@ -1417,7 +1425,7 @@ pub async fn download_note_attachments(
         SyncProvider::GoogleDrive => {
             let gclient = GoogleDriveClient::new()?;
             for att in remote_atts {
-                if download_and_store_gdrive_attachment(state, &gclient, &att)
+                if download_and_store_gdrive_attachment(state, &gclient, &att, None)
                     .await
                     .is_ok()
                 {
@@ -1695,14 +1703,52 @@ pub fn apply_remote_envelope(
     }
 }
 
+pub type SyncProgressCallback = Arc<dyn Fn(SyncProgressEvent) + Send + Sync>;
+
+fn map_range_percent(start: u8, end: u8, completed: usize, total: usize) -> u8 {
+    if total == 0 {
+        return end;
+    }
+    let span = end.saturating_sub(start) as f64;
+    let ratio = (completed.min(total) as f64) / (total as f64);
+    let val = (start as f64) + span * ratio;
+    val.round().clamp(start as f64, end as f64) as u8
+}
+
+fn emit_progress(
+    cb: &Option<SyncProgressCallback>,
+    phase: &str,
+    completed: usize,
+    total: usize,
+    percent: u8,
+    detail: Option<String>,
+) {
+    if let Some(ref f) = cb {
+        f(SyncProgressEvent {
+            phase: phase.to_string(),
+            completed,
+            total,
+            percent: percent.min(100),
+            detail,
+        });
+    }
+}
+
 pub async fn run_sync_once(state: &AppState) -> Result<SyncRunSummary, AppError> {
+    run_sync_once_with_progress(state, None).await
+}
+
+pub async fn run_sync_once_with_progress(
+    state: &AppState,
+    on_progress: Option<SyncProgressCallback>,
+) -> Result<SyncRunSummary, AppError> {
     let _sync_mutex = state.sync_lock.lock().await;
     state.is_syncing.store(true, Ordering::SeqCst);
     let _guard = SyncingGuard {
         flag: &state.is_syncing,
     };
 
-    let res = run_sync_inner(state).await;
+    let res = run_sync_inner(state, &on_progress).await;
     if let Err(ref err) = res {
         if let Ok(mut db) = state.db.lock() {
             let _ = db.set_sync_state(KEY_LAST_ERROR, &err.to_string());
@@ -1880,9 +1926,23 @@ fn get_or_create_device_id(db: &mut Database) -> Result<String, AppError> {
     Ok(id)
 }
 
+async fn current_google_access_token(
+    state: &AppState,
+    client: &GoogleDriveClient,
+) -> Result<String, AppError> {
+    let sess = current_session(state)?;
+    match sess.access_token {
+        Some(ref t) => Ok(t.clone()),
+        None => refresh_google_session_token(state, client, &sess).await,
+    }
+}
+
 async fn upload_pending_gdrive_attachments(
     state: &AppState,
     client: &GoogleDriveClient,
+    existing_atts: &mut HashMap<String, String>,
+    fetched_index: &mut bool,
+    on_progress: &Option<SyncProgressCallback>,
 ) -> Result<usize, AppError> {
     let pending = {
         let db = state
@@ -1892,42 +1952,179 @@ async fn upload_pending_gdrive_attachments(
         db.list_pending_upload_attachments()?
     };
 
+    if pending.is_empty() {
+        return Ok(0);
+    }
+
+    let total = pending.len();
+    emit_progress(
+        on_progress,
+        "uploading_attachments",
+        0,
+        total,
+        15,
+        Some("檢查雲端現有附件索引…".into()),
+    );
+
+    if !*fetched_index {
+        *existing_atts = with_google_auth(state, client, |c, tok| async move {
+            c.list_attachment_files(&tok).await
+        })
+        .await
+        .map_err(map_gdrive_err)?;
+        *fetched_index = true;
+    }
+
     let mut uploaded = 0usize;
+    let mut completed = 0usize;
+    let mut small_atts: Vec<Attachment> = Vec::new();
+    let mut large_atts: Vec<Attachment> = Vec::new();
+
     for att in pending {
         let filename = format!("att_{}.mn01", att.id);
-        let fname_find = filename.clone();
-        let existing = with_google_auth(state, client, |c, tok| {
-            let name = fname_find.clone();
-            async move { c.find_file_by_name(&tok, &name).await }
+        if existing_atts.contains_key(&filename) {
+            let mut db = state
+                .db
+                .lock()
+                .map_err(|_| AppError::Internal("Database mutex poisoned".into()))?;
+            db.mark_attachment_sync_status(&att.id, "uploaded", None)?;
+            uploaded += 1;
+            completed += 1;
+            emit_progress(
+                on_progress,
+                "uploading_attachments",
+                completed,
+                total,
+                map_range_percent(15, 60, completed, total),
+                Some(att.filename),
+            );
+            continue;
+        }
+        if att.size_bytes >= 0 && (att.size_bytes as usize) < RESUMABLE_UPLOAD_THRESHOLD {
+            small_atts.push(att);
+        } else {
+            large_atts.push(att);
+        }
+    }
+
+    // Upload small attachments in mini-batches of up to 3 concurrently
+    for chunk in small_atts.chunks(3) {
+        let tok = current_google_access_token(state, client).await?;
+        let mut join_set = tokio::task::JoinSet::new();
+
+        for att in chunk.iter().cloned() {
+            let c = client.clone();
+            let t = tok.clone();
+            let dir = state.attachments_dir.clone();
+            join_set.spawn(async move {
+                let filename = format!("att_{}.mn01", att.id);
+                let plaintext = match read_blob(&dir, &att.sha256) {
+                    Ok(b) => b,
+                    Err(e) => return (att, filename, Vec::new(), Err(GoogleDriveError::Other(e))),
+                };
+                let file_key = match decode_attachment_key(&att.enc_key_b64) {
+                    Ok(k) => k,
+                    Err(e) => return (att, filename, Vec::new(), Err(GoogleDriveError::Other(e))),
+                };
+                let mut encrypted = Vec::new();
+                if let Err(e) = encrypt_stream(&mut Cursor::new(&plaintext), &mut encrypted, &file_key)
+                {
+                    return (att, filename, Vec::new(), Err(GoogleDriveError::Other(e)));
+                }
+                let res = c
+                    .upload_app_data_file(&t, &filename, "application/octet-stream", &encrypted)
+                    .await;
+                (att, filename, encrypted, res)
+            });
+        }
+
+        while let Some(joined) = join_set.join_next().await {
+            let (att, filename, encrypted, res) = joined
+                .map_err(|e| AppError::Internal(format!("附件併發上傳工作異常終止: {e}")))?;
+            let uploaded_ref = match res {
+                Ok(r) => r,
+                Err(GoogleDriveError::Unauthorized(_)) => {
+                    let fname_retry = filename.clone();
+                    let payload_retry = encrypted;
+                    with_google_auth(state, client, |c, fresh_tok| {
+                        let name = fname_retry.clone();
+                        let payload = payload_retry.clone();
+                        async move {
+                            c.upload_app_data_file(
+                                &fresh_tok,
+                                &name,
+                                "application/octet-stream",
+                                &payload,
+                            )
+                            .await
+                        }
+                    })
+                    .await
+                    .map_err(map_gdrive_err)?
+                }
+                Err(other) => return Err(map_gdrive_err(other)),
+            };
+
+            {
+                let mut db = state
+                    .db
+                    .lock()
+                    .map_err(|_| AppError::Internal("Database mutex poisoned".into()))?;
+                db.mark_attachment_sync_status(&att.id, "uploaded", None)?;
+            }
+            existing_atts.insert(filename, uploaded_ref.id);
+            uploaded += 1;
+            completed += 1;
+            emit_progress(
+                on_progress,
+                "uploading_attachments",
+                completed,
+                total,
+                map_range_percent(15, 60, completed, total),
+                Some(att.filename),
+            );
+        }
+    }
+
+    // Upload large attachments sequentially using resumable upload
+    for att in large_atts {
+        let filename = format!("att_{}.mn01", att.id);
+        let plaintext = read_blob(&state.attachments_dir, &att.sha256)?;
+        let file_key = decode_attachment_key(&att.enc_key_b64)?;
+        let mut encrypted = Vec::new();
+        encrypt_stream(&mut Cursor::new(&plaintext), &mut encrypted, &file_key)?;
+
+        let uploaded_ref = with_google_auth(state, client, |c, tok| {
+            let name = filename.clone();
+            let payload = encrypted.clone();
+            async move {
+                c.upload_app_data_file(&tok, &name, "application/octet-stream", &payload)
+                    .await
+            }
         })
         .await
         .map_err(map_gdrive_err)?;
 
-        if existing.is_none() {
-            let plaintext = read_blob(&state.attachments_dir, &att.sha256)?;
-            let file_key = decode_attachment_key(&att.enc_key_b64)?;
-            let mut encrypted = Vec::new();
-            encrypt_stream(&mut Cursor::new(&plaintext), &mut encrypted, &file_key)?;
-
-            with_google_auth(state, client, |c, tok| {
-                let name = filename.clone();
-                let payload = encrypted.clone();
-                async move {
-                    c.upload_app_data_file(&tok, &name, "application/octet-stream", &payload)
-                        .await
-                }
-            })
-            .await
-            .map_err(map_gdrive_err)?;
+        {
+            let mut db = state
+                .db
+                .lock()
+                .map_err(|_| AppError::Internal("Database mutex poisoned".into()))?;
+            db.mark_attachment_sync_status(&att.id, "uploaded", None)?;
         }
-
-        let mut db = state
-            .db
-            .lock()
-            .map_err(|_| AppError::Internal("Database mutex poisoned".into()))?;
-        db.mark_attachment_sync_status(&att.id, "uploaded", None)?;
+        existing_atts.insert(filename, uploaded_ref.id);
         uploaded += 1;
+        completed += 1;
+        emit_progress(
+            on_progress,
+            "uploading_attachments",
+            completed,
+            total,
+            map_range_percent(15, 60, completed, total),
+            Some(att.filename),
+        );
     }
+
     Ok(uploaded)
 }
 
@@ -1935,17 +2132,21 @@ async fn download_and_store_gdrive_attachment(
     state: &AppState,
     client: &GoogleDriveClient,
     att: &Attachment,
+    known_file_id: Option<String>,
 ) -> Result<(), AppError> {
     let filename = format!("att_{}.mn01", att.id);
-    let file_ref = with_google_auth(state, client, |c, tok| {
-        let name = filename.clone();
-        async move { c.find_file_by_name(&tok, &name).await }
-    })
-    .await
-    .map_err(map_gdrive_err)?
-    .ok_or_else(|| AppError::NotFound(format!("Google Drive 找不到加密附件 {filename}")))?;
+    let fid = match known_file_id {
+        Some(id) => id,
+        None => with_google_auth(state, client, |c, tok| {
+            let name = filename.clone();
+            async move { c.find_file_by_name(&tok, &name).await }
+        })
+        .await
+        .map_err(map_gdrive_err)?
+        .ok_or_else(|| AppError::NotFound(format!("Google Drive 找不到加密附件 {filename}")))?
+        .id,
+    };
 
-    let fid = file_ref.id.clone();
     let encrypted = with_google_auth(state, client, |c, tok| {
         let id_ref = fid.clone();
         async move { c.download_file_bytes(&tok, &id_ref).await }
@@ -1979,8 +2180,17 @@ async fn download_and_store_gdrive_attachment(
 async fn run_google_drive_sync(
     state: &AppState,
     sess: &VaultSession,
+    on_progress: &Option<SyncProgressCallback>,
 ) -> Result<SyncRunSummary, AppError> {
     let client = GoogleDriveClient::new()?;
+    emit_progress(
+        on_progress,
+        "pulling",
+        0,
+        0,
+        2,
+        Some("檢查雲端變更中…".into()),
+    );
 
     // Phase A: Pull unseen remote delta files (using Drive changes cursor, fallback to full listing)
     let (existing_page_token, mut applied_files) = {
@@ -2034,13 +2244,16 @@ async fn run_google_drive_sync(
         (files, start_tok)
     };
 
+    let unseen_deltas: Vec<_> = delta_files
+        .into_iter()
+        .filter(|f| !applied_files.contains(&f.id))
+        .collect();
+    let total_unseen = unseen_deltas.len();
+
     let mut pulled = 0usize;
     let mut conflicts = 0usize;
 
-    for f in delta_files {
-        if applied_files.contains(&f.id) {
-            continue;
-        }
+    for (idx, f) in unseen_deltas.into_iter().enumerate() {
         let fid = f.id.clone();
         let bytes = with_google_auth(state, &client, |c, tok| {
             let id_ref = fid.clone();
@@ -2065,6 +2278,14 @@ async fn run_google_drive_sync(
         }
         applied_files.insert(f.id);
         save_applied_gdrive_files(&mut db, &applied_files)?;
+        emit_progress(
+            on_progress,
+            "pulling",
+            idx + 1,
+            total_unseen,
+            map_range_percent(2, 15, idx + 1, total_unseen),
+            Some(format!("已拉取 {} 筆遠端變更", pulled)),
+        );
     }
 
     {
@@ -2076,7 +2297,16 @@ async fn run_google_drive_sync(
     }
 
     // Phase B: Upload pending local attachment blobs
-    let uploaded_attachments = upload_pending_gdrive_attachments(state, &client).await?;
+    let mut existing_atts: HashMap<String, String> = HashMap::new();
+    let mut fetched_att_index = false;
+    let uploaded_attachments = upload_pending_gdrive_attachments(
+        state,
+        &client,
+        &mut existing_atts,
+        &mut fetched_att_index,
+        on_progress,
+    )
+    .await?;
 
     // Phase C: Push dirty local records as immutable encrypted delta batches
     let (push_items, trackers, device_id) = {
@@ -2089,7 +2319,19 @@ async fn run_google_drive_sync(
         (items, trackers, device_id)
     };
 
+    let total_push = push_items.len();
     let mut pushed = 0usize;
+    if total_push > 0 {
+        emit_progress(
+            on_progress,
+            "pushing_notes",
+            0,
+            total_push,
+            60,
+            Some(format!("準備上傳 {total_push} 筆筆記與資料…")),
+        );
+    }
+
     for batch in build_push_batches(&push_items, MAX_GDRIVE_BATCH_ITEMS, MAX_GDRIVE_BATCH_BYTES) {
         let envelopes: Vec<RemoteSyncEnvelope> = batch
             .iter()
@@ -2140,6 +2382,14 @@ async fn run_google_drive_sync(
                 pushed += 1;
             }
         }
+        emit_progress(
+            on_progress,
+            "pushing_notes",
+            pushed,
+            total_push,
+            map_range_percent(60, 85, pushed, total_push),
+            Some(format!("已上傳 {pushed} / {total_push} 筆筆記與資料")),
+        );
     }
 
     // Phase D: Download missing remote attachments
@@ -2151,13 +2401,31 @@ async fn run_google_drive_sync(
         db.list_remote_attachments(None)?
     };
     let mut downloaded_attachments = 0usize;
-    for att in remote_atts {
-        if download_and_store_gdrive_attachment(state, &client, &att)
+    let total_download_atts = remote_atts.len();
+    if total_download_atts > 0 && !fetched_att_index {
+        existing_atts = with_google_auth(state, &client, |c, tok| async move {
+            c.list_attachment_files(&tok).await
+        })
+        .await
+        .map_err(map_gdrive_err)?;
+    }
+
+    for (idx, att) in remote_atts.iter().enumerate() {
+        let known_id = existing_atts.get(&format!("att_{}.mn01", att.id)).cloned();
+        if download_and_store_gdrive_attachment(state, &client, att, known_id)
             .await
             .is_ok()
         {
             downloaded_attachments += 1;
         }
+        emit_progress(
+            on_progress,
+            "downloading_attachments",
+            idx + 1,
+            total_download_atts,
+            map_range_percent(85, 98, idx + 1, total_download_atts),
+            Some(att.filename.clone()),
+        );
     }
 
     let synced_at = Utc::now().to_rfc3339();
@@ -2169,6 +2437,14 @@ async fn run_google_drive_sync(
         db.set_sync_state(KEY_LAST_SYNC_AT, &synced_at)?;
         db.delete_sync_state(KEY_LAST_ERROR)?;
     }
+    emit_progress(
+        on_progress,
+        "finalizing",
+        1,
+        1,
+        100,
+        Some("同步完成".into()),
+    );
 
     Ok(SyncRunSummary {
         pushed,
@@ -2180,16 +2456,36 @@ async fn run_google_drive_sync(
     })
 }
 
-async fn run_sync_inner(state: &AppState) -> Result<SyncRunSummary, AppError> {
+async fn run_sync_inner(
+    state: &AppState,
+    on_progress: &Option<SyncProgressCallback>,
+) -> Result<SyncRunSummary, AppError> {
     let sess = current_session(state)?;
     if sess.provider == SyncProvider::GoogleDrive {
-        return run_google_drive_sync(state, &sess).await;
+        return run_google_drive_sync(state, &sess, on_progress).await;
     }
 
     let client = SyncHttpClient::new()?;
+    emit_progress(
+        on_progress,
+        "uploading_attachments",
+        0,
+        0,
+        15,
+        Some("上傳待同步附件中…".into()),
+    );
 
     // Phase A: Upload pending local attachment blobs
     let mut uploaded_attachments = upload_pending_attachments(state, &client).await?;
+
+    emit_progress(
+        on_progress,
+        "pushing_notes",
+        0,
+        0,
+        50,
+        Some("上傳筆記與分類資料中…".into()),
+    );
 
     // Phase B: Push dirty local records (auto-recovers once if local server_version is stale)
     let mut pushed = 0usize;
@@ -2204,6 +2500,7 @@ async fn run_sync_inner(state: &AppState) -> Result<SyncRunSummary, AppError> {
                 .map_err(|_| AppError::Internal("Database mutex poisoned".into()))?;
             collect_dirty_push_items(&db, &sess.dek, sess.key_version)?
         };
+        let total_push = push_items.len();
 
         let mut stale_base_version = false;
 
@@ -2269,6 +2566,17 @@ async fn run_sync_inner(state: &AppState) -> Result<SyncRunSummary, AppError> {
                     conflicts += 1;
                 }
             }
+
+            if total_push > 0 {
+                emit_progress(
+                    on_progress,
+                    "pushing_notes",
+                    pushed.min(total_push),
+                    total_push,
+                    map_range_percent(50, 80, pushed, total_push),
+                    Some(format!("已上傳 {pushed} / {total_push} 筆筆記與資料")),
+                );
+            }
         }
 
         if stale_base_version {
@@ -2285,6 +2593,15 @@ async fn run_sync_inner(state: &AppState) -> Result<SyncRunSummary, AppError> {
         }
         break;
     }
+
+    emit_progress(
+        on_progress,
+        "pulling",
+        0,
+        0,
+        80,
+        Some("拉取雲端變更中…".into()),
+    );
 
     // Phase C: Paginated Pull from last_server_seq
     let mut cursor: i64 = {
@@ -2356,13 +2673,22 @@ async fn run_sync_inner(state: &AppState) -> Result<SyncRunSummary, AppError> {
         db.list_remote_attachments(None)?
     };
     let mut downloaded_attachments = 0usize;
-    for att in remote_atts {
-        if download_and_store_attachment(state, &client, &att)
+    let total_download_atts = remote_atts.len();
+    for (idx, att) in remote_atts.iter().enumerate() {
+        if download_and_store_attachment(state, &client, att)
             .await
             .is_ok()
         {
             downloaded_attachments += 1;
         }
+        emit_progress(
+            on_progress,
+            "downloading_attachments",
+            idx + 1,
+            total_download_atts,
+            map_range_percent(85, 98, idx + 1, total_download_atts),
+            Some(att.filename.clone()),
+        );
     }
 
     let synced_at = Utc::now().to_rfc3339();
@@ -2374,6 +2700,14 @@ async fn run_sync_inner(state: &AppState) -> Result<SyncRunSummary, AppError> {
         db.set_sync_state(KEY_LAST_SYNC_AT, &synced_at)?;
         db.delete_sync_state(KEY_LAST_ERROR)?;
     }
+    emit_progress(
+        on_progress,
+        "finalizing",
+        1,
+        1,
+        100,
+        Some("同步完成".into()),
+    );
 
     Ok(SyncRunSummary {
         pushed,

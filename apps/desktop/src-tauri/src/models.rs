@@ -281,6 +281,16 @@ pub struct SyncRunSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct SyncProgressEvent {
+    pub phase: String,
+    pub completed: usize,
+    pub total: usize,
+    pub percent: u8,
+    pub detail: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct VaultSetupResult {
     pub recovery_key: String,
     pub status: SyncStatus,

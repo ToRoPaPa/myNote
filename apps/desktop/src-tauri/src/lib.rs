@@ -11,6 +11,7 @@ pub mod sync;
 pub mod updater;
 
 use std::sync::atomic::Ordering;
+use std::sync::Arc;
 use std::time::Duration;
 
 use tauri::http::{header, Response, StatusCode};
@@ -311,7 +312,11 @@ fn spawn_background_sync(app_handle: tauri::AppHandle) {
                 continue;
             }
 
-            if let Ok(summary) = sync::run_sync_once(&state).await {
+            let app_for_progress = app_handle.clone();
+            let cb: sync::SyncProgressCallback = Arc::new(move |ev| {
+                let _ = app_for_progress.emit("sync-progress", &ev);
+            });
+            if let Ok(summary) = sync::run_sync_once_with_progress(&state, Some(cb)).await {
                 if summary.pushed > 0
                     || summary.pulled > 0
                     || summary.conflicts > 0
@@ -445,6 +450,7 @@ pub fn run() {
             commands::import_enex_file,
             commands::detect_upnote_backups,
             commands::read_import_text_file,
+            commands::read_import_pdf_bytes,
             commands::check_for_update,
             commands::install_available_update,
             commands::open_external_url,

@@ -17,9 +17,11 @@ import {
   ChevronDown,
   ChevronRight,
   ChevronUp,
+  Code2,
   Columns2,
   Download,
   ExternalLink,
+  FileText,
   Folder,
   History,
   Inbox,
@@ -30,6 +32,7 @@ import {
   Pin,
   PinOff,
   Plus,
+  Printer,
   RotateCcw,
   Search,
   Trash2,
@@ -49,7 +52,7 @@ import {
   findMarkdownHeadingLine,
   type HeadingOutlineItem,
 } from '@/utils/editorTools';
-import { exportNoteToFile } from '@/utils/io';
+import { exportNoteToFile, exportNoteToPdf } from '@/utils/io';
 import WysiwygEditor from './WysiwygEditor.vue';
 import RevisionModal from './RevisionModal.vue';
 import AttachmentBar from './AttachmentBar.vue';
@@ -109,6 +112,8 @@ const lightboxAlt = ref<string>('');
 
 const notebookMenuOpen = ref(false);
 const notebookMenuEl = ref<HTMLDivElement | null>(null);
+const exportMenuOpen = ref(false);
+const exportMenuEl = ref<HTMLDivElement | null>(null);
 
 const activeNotebookLabel = computed(() => {
   const nbId = notesStore.activeNote?.notebookId;
@@ -117,22 +122,30 @@ const activeNotebookLabel = computed(() => {
   return match ? match.label.trim() : '未分類';
 });
 
-function handleOutsideNotebookClick(event: MouseEvent) {
+function handleOutsideMenuClick(event: MouseEvent) {
+  const target = event.target as Node;
   if (
     notebookMenuOpen.value &&
     notebookMenuEl.value &&
-    !notebookMenuEl.value.contains(event.target as Node)
+    !notebookMenuEl.value.contains(target)
   ) {
     notebookMenuOpen.value = false;
+  }
+  if (
+    exportMenuOpen.value &&
+    exportMenuEl.value &&
+    !exportMenuEl.value.contains(target)
+  ) {
+    exportMenuOpen.value = false;
   }
 }
 
 onMounted(() => {
-  window.addEventListener('mousedown', handleOutsideNotebookClick);
+  window.addEventListener('mousedown', handleOutsideMenuClick);
 });
 
 onBeforeUnmount(() => {
-  window.removeEventListener('mousedown', handleOutsideNotebookClick);
+  window.removeEventListener('mousedown', handleOutsideMenuClick);
 });
 
 const currentMode = computed<EditorMode>(
@@ -294,13 +307,29 @@ const availableTagsToAdd = computed(() => {
 const saveIndicator = computed(() => {
   switch (notesStore.saveState) {
     case 'saving':
-      return { text: '儲存中…', cls: 'text-amber-500' };
+      return {
+        text: '儲存中…',
+        dotCls: 'bg-amber-500 animate-pulse',
+        textCls: 'text-amber-600 dark:text-amber-400',
+      };
     case 'dirty':
-      return { text: '尚未同步寫入', cls: 'text-neutral-400' };
+      return {
+        text: '尚未寫入',
+        dotCls: 'bg-[var(--ink-muted)]',
+        textCls: 'text-[var(--ink-muted)]',
+      };
     case 'error':
-      return { text: '儲存失敗', cls: 'text-rose-500' };
+      return {
+        text: '儲存失敗',
+        dotCls: 'bg-rose-500',
+        textCls: 'text-rose-500',
+      };
     default:
-      return { text: '已儲存', cls: 'text-emerald-600 dark:text-emerald-400' };
+      return {
+        text: '已儲存',
+        dotCls: 'bg-[var(--accent-bookmark)]',
+        textCls: 'text-[var(--ink-muted)]',
+      };
   }
 });
 
@@ -360,10 +389,17 @@ function onWysiwygChange(html: string) {
   notesStore.updateActiveNoteDraft({ contentHtml: html });
 }
 
-async function handleExport(format: 'markdown' | 'html') {
+async function handleExport(format: 'markdown' | 'html' | 'pdf') {
   if (!notesStore.activeNote) return;
   try {
     await notesStore.flushPendingSave();
+    if (format === 'pdf') {
+      const ok = await exportNoteToPdf(notesStore.activeNote);
+      if (ok) {
+        uiStore.showToast('已開啟 PDF 列印／另存視窗', 'success');
+      }
+      return;
+    }
     const ok = await exportNoteToFile(notesStore.activeNote, format);
     if (ok) {
       uiStore.showToast(
@@ -484,7 +520,7 @@ function handleInsertAttachmentImage(att: AttachmentWithUrl) {
   if (currentMode.value === 'wysiwyg') {
     wysiwygRef.value?.insertImage(att.mediaUrl, att.filename);
   } else {
-    uiStore.showToast('請切換至富文本模式以直接插入圖片');
+    uiStore.showToast('請切換至「一般」模式以直接插入圖片');
   }
 }
 
@@ -503,13 +539,13 @@ async function openSourceUrl(url: string) {
 </script>
 
 <template>
-  <main class="flex-1 min-w-0 h-full flex flex-col bg-white dark:bg-neutral-950">
+  <main class="flex-1 min-w-0 h-full flex flex-col bg-[var(--surface-editor)]">
     <!-- Top Header Bar -->
-    <header class="h-12 shrink-0 border-b border-neutral-200 dark:border-neutral-800 px-3 flex items-center justify-between gap-2">
-      <div class="flex items-center gap-1.5 min-w-0">
+    <header class="h-11 shrink-0 border-b border-[var(--border-subtle)] px-3 flex items-center justify-between gap-2">
+      <div class="flex items-center gap-1 min-w-0">
         <button
           type="button"
-          class="rounded-lg p-1.5 text-neutral-500 hover:bg-neutral-100 dark:hover:bg-neutral-800 hover:text-neutral-800 dark:hover:text-neutral-200 transition cursor-pointer"
+          class="rounded-lg p-1.5 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] transition cursor-pointer"
           :title="uiStore.sidebarCollapsed ? '展開側邊欄' : '收合側邊欄'"
           @click="uiStore.toggleSidebar()"
         >
@@ -518,11 +554,16 @@ async function openSourceUrl(url: string) {
 
         <button
           type="button"
-          class="rounded-lg p-1.5 text-neutral-500 hover:bg-neutral-100 dark:hover:bg-neutral-800 hover:text-neutral-800 dark:hover:text-neutral-200 transition cursor-pointer"
+          class="rounded-lg p-1.5 transition cursor-pointer"
+          :class="
+            uiStore.focusMode
+              ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+              : 'text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]'
+          "
           :title="uiStore.focusMode ? '退出專注模式 (Ctrl+\\)' : '專注模式 (Ctrl+\\)'"
           @click="uiStore.toggleFocusMode()"
         >
-          <Minimize2 v-if="uiStore.focusMode" class="h-4 w-4 text-indigo-500" />
+          <Minimize2 v-if="uiStore.focusMode" class="h-4 w-4" />
           <Maximize2 v-else class="h-4 w-4" />
         </button>
 
@@ -530,42 +571,42 @@ async function openSourceUrl(url: string) {
         <div
           v-if="notesStore.activeNote"
           ref="notebookMenuEl"
-          class="relative ml-1"
+          class="relative ml-0.5"
         >
           <button
             type="button"
-            class="inline-flex items-center gap-1.5 max-w-52 rounded-lg border border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-neutral-900 hover:bg-neutral-100 dark:hover:bg-neutral-800 px-2.5 py-1 text-xs text-neutral-800 dark:text-neutral-100 transition cursor-pointer"
+            class="inline-flex items-center gap-1.5 max-w-52 rounded-lg hover:bg-[var(--surface-hover)] px-2 py-1 text-xs text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] transition cursor-pointer"
             title="所屬筆記本"
             @click="notebookMenuOpen = !notebookMenuOpen"
           >
             <Folder
               v-if="notesStore.activeNote.notebookId"
-              class="h-3.5 w-3.5 shrink-0 text-indigo-500"
+              class="h-3.5 w-3.5 shrink-0 text-[var(--accent)]"
             />
-            <Inbox v-else class="h-3.5 w-3.5 shrink-0 text-neutral-400" />
+            <Inbox v-else class="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]" />
             <span class="truncate">{{ activeNotebookLabel }}</span>
-            <ChevronDown class="h-3 w-3 shrink-0 text-neutral-400" />
+            <ChevronDown class="h-3 w-3 shrink-0 text-[var(--ink-muted)]" />
           </button>
 
           <div
             v-if="notebookMenuOpen"
-            class="absolute left-0 top-full mt-1 z-30 w-56 max-h-64 overflow-y-auto rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 shadow-xl p-1 text-xs space-y-0.5"
+            class="absolute left-0 top-full mt-1 z-30 w-56 max-h-64 overflow-y-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] shadow-lg p-1 text-xs space-y-0.5"
           >
             <button
               type="button"
-              class="w-full flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-neutral-800 dark:text-neutral-100 hover:bg-neutral-100 dark:hover:bg-neutral-800 cursor-pointer"
+              class="w-full flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] cursor-pointer"
               @click="
                 notesStore.moveActiveNoteToNotebook(null);
                 notebookMenuOpen = false;
               "
             >
               <span class="flex items-center gap-1.5 truncate">
-                <Inbox class="h-3.5 w-3.5 shrink-0 text-neutral-400" />
+                <Inbox class="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]" />
                 <span>未分類</span>
               </span>
               <Check
                 v-if="!notesStore.activeNote.notebookId"
-                class="h-3.5 w-3.5 shrink-0 text-indigo-600 dark:text-indigo-400"
+                class="h-3.5 w-3.5 shrink-0 text-[var(--accent)]"
               />
             </button>
 
@@ -573,7 +614,7 @@ async function openSourceUrl(url: string) {
               v-for="opt in notesStore.flatNotebookOptions"
               :key="opt.id"
               type="button"
-              class="w-full flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-neutral-800 dark:text-neutral-100 hover:bg-neutral-100 dark:hover:bg-neutral-800 cursor-pointer"
+              class="w-full flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] cursor-pointer"
               @click="
                 notesStore.moveActiveNoteToNotebook(opt.id);
                 notebookMenuOpen = false;
@@ -582,7 +623,7 @@ async function openSourceUrl(url: string) {
               <span class="truncate">{{ opt.label }}</span>
               <Check
                 v-if="notesStore.activeNote.notebookId === opt.id"
-                class="h-3.5 w-3.5 shrink-0 text-indigo-600 dark:text-indigo-400"
+                class="h-3.5 w-3.5 shrink-0 text-[var(--accent)]"
               />
             </button>
           </div>
@@ -592,40 +633,43 @@ async function openSourceUrl(url: string) {
       <!-- Tri-Mode Switcher -->
       <div
         v-if="notesStore.activeNote"
-        class="inline-flex items-center rounded-xl bg-neutral-100 dark:bg-neutral-900 p-0.5 border border-neutral-200/70 dark:border-neutral-800 text-xs"
+        class="inline-flex items-center rounded-lg bg-[var(--surface-subtle)] p-0.5 text-xs"
       >
         <button
           type="button"
-          class="rounded-lg px-2.5 py-1 font-medium transition cursor-pointer"
+          class="rounded-md px-2.5 py-1 font-medium transition cursor-pointer"
           :class="
             currentMode === 'wysiwyg'
-              ? 'bg-white dark:bg-neutral-800 text-indigo-600 dark:text-indigo-400 shadow-2xs'
-              : 'text-neutral-500 hover:text-neutral-800 dark:hover:text-neutral-200'
+              ? 'bg-[var(--surface-elevated)] text-[var(--ink-primary)] shadow-2xs'
+              : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
           "
+          title="一般編輯模式（直接排版）"
           @click="switchMode('wysiwyg')"
         >
-          富文本
+          一般
         </button>
         <button
           type="button"
-          class="rounded-lg px-2.5 py-1 font-medium transition cursor-pointer"
+          class="rounded-md px-2.5 py-1 font-medium transition cursor-pointer"
           :class="
             currentMode === 'markdown'
-              ? 'bg-white dark:bg-neutral-800 text-indigo-600 dark:text-indigo-400 shadow-2xs'
-              : 'text-neutral-500 hover:text-neutral-800 dark:hover:text-neutral-200'
+              ? 'bg-[var(--surface-elevated)] text-[var(--ink-primary)] shadow-2xs'
+              : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
           "
+          title="Markdown 語法模式"
           @click="switchMode('markdown')"
         >
-          Markdown
+          MD
         </button>
         <button
           type="button"
-          class="rounded-lg px-2.5 py-1 font-medium transition cursor-pointer"
+          class="rounded-md px-2.5 py-1 font-medium transition cursor-pointer"
           :class="
             currentMode === 'html'
-              ? 'bg-white dark:bg-neutral-800 text-indigo-600 dark:text-indigo-400 shadow-2xs'
-              : 'text-neutral-500 hover:text-neutral-800 dark:hover:text-neutral-200'
+              ? 'bg-[var(--surface-elevated)] text-[var(--ink-primary)] shadow-2xs'
+              : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
           "
+          title="HTML 原始碼模式"
           @click="switchMode('html')"
         >
           HTML
@@ -633,19 +677,37 @@ async function openSourceUrl(url: string) {
       </div>
 
       <!-- Right Actions & Save State -->
-      <div v-if="notesStore.activeNote" class="flex items-center gap-1">
-        <span class="mr-2 hidden sm:inline-flex items-center gap-1 text-[11px]" :class="saveIndicator.cls">
-          <Check v-if="notesStore.saveState === 'saved'" class="h-3 w-3" />
+      <div v-if="notesStore.activeNote" class="flex items-center gap-0.5">
+        <span
+          class="mr-2 hidden sm:inline-flex items-center gap-1.5 text-[11px]"
+          :class="saveIndicator.textCls"
+        >
+          <span class="h-1.5 w-1.5 rounded-full" :class="saveIndicator.dotCls" />
           {{ saveIndicator.text }}
         </span>
+
+        <button
+          v-if="currentMode === 'html'"
+          type="button"
+          class="rounded-lg p-1.5 transition cursor-pointer"
+          :class="
+            htmlSplitPreview
+              ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+              : 'text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]'
+          "
+          title="切換 HTML 並排預覽"
+          @click="htmlSplitPreview = !htmlSplitPreview"
+        >
+          <Columns2 class="h-4 w-4" />
+        </button>
 
         <button
           type="button"
           class="rounded-lg p-1.5 transition cursor-pointer"
           :class="
             findOpen
-              ? 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400'
-              : 'text-neutral-500 hover:bg-neutral-100 dark:hover:bg-neutral-800'
+              ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+              : 'text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]'
           "
           title="筆記內尋找／取代 (Ctrl+F)"
           @click="findOpen ? closeFind() : openFind(false)"
@@ -658,8 +720,8 @@ async function openSourceUrl(url: string) {
           class="rounded-lg p-1.5 transition cursor-pointer"
           :class="
             uiStore.outlineOpen
-              ? 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400'
-              : 'text-neutral-500 hover:bg-neutral-100 dark:hover:bg-neutral-800'
+              ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+              : 'text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]'
           "
           title="切換右側大綱目錄"
           @click="uiStore.toggleOutline()"
@@ -668,27 +730,12 @@ async function openSourceUrl(url: string) {
         </button>
 
         <button
-          v-if="currentMode === 'html'"
-          type="button"
-          class="rounded-lg p-1.5 transition cursor-pointer"
-          :class="
-            htmlSplitPreview
-              ? 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400'
-              : 'text-neutral-500 hover:bg-neutral-100 dark:hover:bg-neutral-800'
-          "
-          title="切換 HTML 並排預覽"
-          @click="htmlSplitPreview = !htmlSplitPreview"
-        >
-          <Columns2 class="h-4 w-4" />
-        </button>
-
-        <button
           type="button"
           class="rounded-lg p-1.5 transition cursor-pointer"
           :class="
             notesStore.activeNote.isPinned
-              ? 'text-amber-500 bg-amber-50 dark:bg-amber-950/40'
-              : 'text-neutral-500 hover:bg-neutral-100 dark:hover:bg-neutral-800'
+              ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+              : 'text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]'
           "
           :title="notesStore.activeNote.isPinned ? '取消釘選' : '釘選筆記'"
           @click="notesStore.togglePinActiveNote()"
@@ -697,39 +744,79 @@ async function openSourceUrl(url: string) {
           <Pin v-else class="h-4 w-4" />
         </button>
 
+        <!-- History Snapshots -->
         <button
           type="button"
-          class="rounded-lg p-1.5 text-neutral-500 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition cursor-pointer"
+          class="rounded-lg p-1.5 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] transition cursor-pointer"
           title="版本歷史快照"
-          @click="openRevisions"
+          @click="openRevisions()"
         >
           <History class="h-4 w-4" />
         </button>
 
-        <button
-          type="button"
-          class="rounded-lg px-2 py-1 text-xs text-neutral-600 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 inline-flex items-center gap-1 transition cursor-pointer"
-          title="匯出為 Markdown"
-          @click="handleExport('markdown')"
-        >
-          <Download class="h-3.5 w-3.5" />
-          <span class="hidden md:inline">MD</span>
-        </button>
+        <!-- Export Menu -->
+        <div ref="exportMenuEl" class="relative">
+          <button
+            type="button"
+            class="rounded-lg p-1.5 transition cursor-pointer"
+            :class="
+              exportMenuOpen
+                ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+                : 'text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]'
+            "
+            title="匯出筆記（Markdown / HTML / PDF）"
+            @click="exportMenuOpen = !exportMenuOpen"
+          >
+            <Download class="h-4 w-4" />
+          </button>
 
-        <button
-          type="button"
-          class="rounded-lg px-2 py-1 text-xs text-neutral-600 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 inline-flex items-center gap-1 transition cursor-pointer"
-          title="匯出為 HTML"
-          @click="handleExport('html')"
-        >
-          <Download class="h-3.5 w-3.5" />
-          <span class="hidden md:inline">HTML</span>
-        </button>
+          <div
+            v-if="exportMenuOpen"
+            class="absolute right-0 top-full mt-1 z-30 w-48 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] shadow-lg p-1 text-xs space-y-0.5"
+          >
+            <button
+              type="button"
+              class="w-full flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] cursor-pointer"
+              @click="
+                exportMenuOpen = false;
+                handleExport('markdown');
+              "
+            >
+              <FileText class="h-3.5 w-3.5 text-[var(--ink-muted)]" />
+              <span>匯出為 Markdown (.md)</span>
+            </button>
 
+            <button
+              type="button"
+              class="w-full flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] cursor-pointer"
+              @click="
+                exportMenuOpen = false;
+                handleExport('html');
+              "
+            >
+              <Code2 class="h-3.5 w-3.5 text-[var(--ink-muted)]" />
+              <span>匯出為 HTML (.html)</span>
+            </button>
+
+            <button
+              type="button"
+              class="w-full flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] cursor-pointer"
+              @click="
+                exportMenuOpen = false;
+                handleExport('pdf');
+              "
+            >
+              <Printer class="h-3.5 w-3.5 text-[var(--ink-muted)]" />
+              <span>匯出為 PDF (.pdf)</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Move to Trash -->
         <button
           v-if="!notesStore.activeNote.isTrashed"
           type="button"
-          class="rounded-lg p-1.5 text-neutral-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 hover:text-rose-600 transition cursor-pointer"
+          class="rounded-lg p-1.5 text-[var(--ink-muted)] hover:text-rose-500 hover:bg-rose-500/10 transition cursor-pointer"
           title="移至垃圾桶"
           @click="
             notesStore.trashActiveNote().then(() => uiStore.showToast('已移至垃圾桶'))
@@ -745,13 +832,13 @@ async function openSourceUrl(url: string) {
       <!-- Trashed Banner -->
       <div
         v-if="notesStore.activeNote.isTrashed"
-        class="bg-rose-50 dark:bg-rose-950/40 border-b border-rose-200 dark:border-rose-900 px-6 py-2 flex items-center justify-between text-xs text-rose-700 dark:text-rose-200"
+        class="bg-rose-500/10 border-b border-[var(--border-subtle)] px-6 py-2 flex items-center justify-between text-xs text-rose-700 dark:text-rose-300"
       >
         <span>此筆記目前位於垃圾桶中，還原後即可繼續編輯與整理。</span>
         <div class="flex items-center gap-2">
           <button
             type="button"
-            class="inline-flex items-center gap-1 rounded-lg bg-white dark:bg-neutral-900 border border-rose-200 dark:border-rose-800 px-2.5 py-1 font-medium text-neutral-800 dark:text-neutral-100 hover:bg-neutral-50 cursor-pointer"
+            class="inline-flex items-center gap-1 rounded-lg bg-[var(--surface-elevated)] border border-[var(--border-subtle)] px-2.5 py-1 font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] cursor-pointer"
             @click="
               notesStore
                 .restoreActiveNote()
@@ -763,7 +850,7 @@ async function openSourceUrl(url: string) {
           </button>
           <button
             type="button"
-            class="inline-flex items-center gap-1 rounded-lg bg-rose-600 px-2.5 py-1 font-medium text-white hover:bg-rose-700 cursor-pointer"
+            class="inline-flex items-center gap-1 rounded-lg bg-rose-600/90 px-2.5 py-1 font-medium text-white hover:bg-rose-600 cursor-pointer"
             @click="
               emit(
                 'requestDeletePermanent',
@@ -778,15 +865,15 @@ async function openSourceUrl(url: string) {
         </div>
       </div>
 
-      <!-- Title & Tags Header -->
-      <div class="px-10 pt-5 pb-3 border-b border-neutral-100 dark:border-neutral-900">
+      <!-- Title & Tags Header (Unified Editorial Sheet) -->
+      <div class="px-8 pt-7 pb-3">
         <div class="max-w-4xl space-y-2.5">
           <input
             :value="notesStore.activeNote.title"
             :disabled="notesStore.activeNote.isTrashed"
             type="text"
             placeholder="未命名筆記"
-            class="w-full bg-transparent text-2xl font-bold tracking-tight text-neutral-900 dark:text-neutral-100 placeholder:text-neutral-300 dark:placeholder:text-neutral-700 focus:outline-none"
+            class="w-full bg-transparent text-[1.75rem] font-bold tracking-[-0.02em] leading-snug text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]/60 focus:outline-none"
             @input="
               notesStore.updateActiveNoteDraft({
                 title: ($event.target as HTMLInputElement).value,
@@ -798,11 +885,11 @@ async function openSourceUrl(url: string) {
           <div v-if="notesStore.activeNote.sourceUrl" class="flex items-center">
             <button
               type="button"
-              class="inline-flex items-center gap-1.5 max-w-full rounded-lg bg-neutral-100 dark:bg-neutral-900 hover:bg-neutral-200/70 dark:hover:bg-neutral-800 px-2.5 py-1 text-[11px] text-neutral-600 dark:text-neutral-400 transition cursor-pointer"
+              class="inline-flex items-center gap-1.5 max-w-full rounded-lg bg-[var(--surface-subtle)] hover:bg-[var(--surface-hover)] px-2.5 py-1 text-[11px] text-[var(--ink-secondary)] transition cursor-pointer"
               :title="notesStore.activeNote.sourceUrl"
               @click="openSourceUrl(notesStore.activeNote.sourceUrl)"
             >
-              <ExternalLink class="h-3 w-3 shrink-0 text-indigo-500" />
+              <ExternalLink class="h-3 w-3 shrink-0 text-[var(--accent)]" />
               <span class="truncate">來源：{{ notesStore.activeNote.sourceUrl }}</span>
             </button>
           </div>
@@ -812,13 +899,13 @@ async function openSourceUrl(url: string) {
             <span
               v-for="tag in notesStore.activeNote.tags"
               :key="tag.id"
-              class="inline-flex items-center gap-1 rounded-full bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200/70 dark:border-indigo-900 px-2.5 py-0.5 text-indigo-700 dark:text-indigo-300"
+              class="inline-flex items-center gap-1 rounded-full bg-[var(--surface-subtle)] border border-[var(--border-subtle)] px-2.5 py-0.5 text-[var(--ink-secondary)]"
             >
               <span>#{{ tag.name }}</span>
               <button
                 v-if="!notesStore.activeNote.isTrashed"
                 type="button"
-                class="rounded-full hover:text-rose-600"
+                class="rounded-full hover:text-rose-500 cursor-pointer"
                 title="移除標籤"
                 @click="removeTagFromNote(tag.id)"
               >
@@ -827,13 +914,13 @@ async function openSourceUrl(url: string) {
             </span>
 
             <div v-if="!notesStore.activeNote.isTrashed" class="relative">
-              <div class="inline-flex items-center gap-1 rounded-full border border-dashed border-neutral-300 dark:border-neutral-700 px-2.5 py-0.5 text-neutral-500">
+              <div class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[var(--ink-muted)] hover:bg-[var(--surface-subtle)] transition">
                 <Plus class="h-3 w-3" />
                 <input
                   v-model="newTagInput"
                   type="text"
                   placeholder="新增標籤…"
-                  class="w-24 bg-transparent text-xs text-neutral-700 dark:text-neutral-200 placeholder:text-neutral-400 focus:outline-none"
+                  class="w-20 bg-transparent text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none"
                   @focus="showTagDropdown = true"
                   @blur="showTagDropdown = false"
                   @keydown.enter.prevent="submitNewTag"
@@ -842,13 +929,13 @@ async function openSourceUrl(url: string) {
 
               <div
                 v-if="showTagDropdown && availableTagsToAdd.length > 0"
-                class="absolute left-0 top-full mt-1 z-20 w-44 max-h-40 overflow-y-auto rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 shadow-lg p-1"
+                class="absolute left-0 top-full mt-1 z-20 w-44 max-h-40 overflow-y-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] shadow-lg p-1"
               >
                 <button
                   v-for="t in availableTagsToAdd"
                   :key="t.id"
                   type="button"
-                  class="w-full text-left rounded-lg px-2.5 py-1.5 text-xs text-neutral-700 dark:text-neutral-200 hover:bg-indigo-50 dark:hover:bg-indigo-950/50"
+                  class="w-full text-left rounded-lg px-2.5 py-1.5 text-xs text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] cursor-pointer"
                   @mousedown.prevent="selectExistingTag(t.name)"
                 >
                   # {{ t.name }}
@@ -862,110 +949,112 @@ async function openSourceUrl(url: string) {
       <!-- In-Note Find & Replace Bar -->
       <div
         v-if="findOpen"
-        class="border-b border-neutral-200 dark:border-neutral-800 bg-neutral-50/90 dark:bg-neutral-900/80 px-4 py-2 space-y-1.5 text-xs shrink-0"
+        class="border-y border-[var(--border-subtle)] bg-[var(--surface-list)] px-8 py-2 space-y-1.5 text-xs shrink-0"
       >
-        <div class="flex flex-wrap items-center gap-1.5">
-          <button
-            v-if="!notesStore.activeNote.isTrashed"
-            type="button"
-            class="rounded-md p-1 text-neutral-500 hover:bg-neutral-200/70 dark:hover:bg-neutral-800 transition cursor-pointer"
-            :title="replaceExpanded ? '收合取代列' : '展開取代列 (Ctrl+H)'"
-            @click="replaceExpanded = !replaceExpanded"
-          >
-            <ChevronDown v-if="replaceExpanded" class="h-3.5 w-3.5" />
-            <ChevronRight v-else class="h-3.5 w-3.5" />
-          </button>
+        <div class="max-w-4xl space-y-1.5">
+          <div class="flex flex-wrap items-center gap-1.5">
+            <button
+              v-if="!notesStore.activeNote.isTrashed"
+              type="button"
+              class="rounded-md p-1 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] transition cursor-pointer"
+              :title="replaceExpanded ? '收合取代列' : '展開取代列 (Ctrl+H)'"
+              @click="replaceExpanded = !replaceExpanded"
+            >
+              <ChevronDown v-if="replaceExpanded" class="h-3.5 w-3.5" />
+              <ChevronRight v-else class="h-3.5 w-3.5" />
+            </button>
 
-          <div class="relative flex-1 min-w-44 max-w-sm flex items-center">
-            <Search class="h-3.5 w-3.5 text-neutral-400 absolute left-2.5 pointer-events-none" />
-            <input
-              ref="findInputEl"
-              v-model="findQuery"
-              type="text"
-              placeholder="在筆記中尋找…"
-              class="w-full rounded-lg border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-950 pl-8 pr-3 py-1 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500"
-              @keydown.enter.exact.prevent="stepFind(1)"
-              @keydown.enter.shift.prevent="stepFind(-1)"
-              @keydown.escape.prevent="closeFind()"
-            />
+            <div class="relative flex-1 min-w-44 max-w-sm flex items-center">
+              <Search class="h-3.5 w-3.5 text-[var(--ink-muted)] absolute left-2.5 pointer-events-none" />
+              <input
+                ref="findInputEl"
+                v-model="findQuery"
+                type="text"
+                placeholder="在筆記中尋找…"
+                class="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-elevated)] pl-8 pr-3 py-1 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none focus:border-[var(--accent)]"
+                @keydown.enter.exact.prevent="stepFind(1)"
+                @keydown.enter.shift.prevent="stepFind(-1)"
+                @keydown.escape.prevent="closeFind()"
+              />
+            </div>
+
+            <span class="min-w-12 text-center text-[11px] tabular-nums text-[var(--ink-muted)]">
+              {{ findTotal > 0 ? `${findActiveIndex + 1} / ${findTotal}` : findQuery ? '0 / 0' : '' }}
+            </span>
+
+            <button
+              type="button"
+              class="rounded-md p-1 transition cursor-pointer border"
+              :class="
+                findCaseSensitive
+                  ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                  : 'border-transparent text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]'
+              "
+              title="區分大小寫"
+              @click="findCaseSensitive = !findCaseSensitive"
+            >
+              <CaseSensitive class="h-3.5 w-3.5" />
+            </button>
+
+            <button
+              type="button"
+              :disabled="findTotal === 0"
+              class="rounded-md p-1 text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] disabled:opacity-35 cursor-pointer"
+              title="上一個 (Shift+Enter)"
+              @click="stepFind(-1)"
+            >
+              <ChevronUp class="h-3.5 w-3.5" />
+            </button>
+
+            <button
+              type="button"
+              :disabled="findTotal === 0"
+              class="rounded-md p-1 text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] disabled:opacity-35 cursor-pointer"
+              title="下一個 (Enter)"
+              @click="stepFind(1)"
+            >
+              <ChevronDown class="h-3.5 w-3.5" />
+            </button>
+
+            <button
+              type="button"
+              class="rounded-md p-1 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] cursor-pointer"
+              title="關閉尋找列 (Esc)"
+              @click="closeFind()"
+            >
+              <X class="h-3.5 w-3.5" />
+            </button>
           </div>
 
-          <span class="min-w-12 text-center text-[11px] tabular-nums text-neutral-500 dark:text-neutral-400">
-            {{ findTotal > 0 ? `${findActiveIndex + 1} / ${findTotal}` : findQuery ? '0 / 0' : '' }}
-          </span>
-
-          <button
-            type="button"
-            class="rounded-md p-1 transition cursor-pointer border"
-            :class="
-              findCaseSensitive
-                ? 'border-indigo-500 bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-300'
-                : 'border-transparent text-neutral-500 hover:bg-neutral-200/70 dark:hover:bg-neutral-800'
-            "
-            title="區分大小寫"
-            @click="findCaseSensitive = !findCaseSensitive"
+          <div
+            v-if="replaceExpanded && !notesStore.activeNote.isTrashed"
+            class="flex flex-wrap items-center gap-1.5 pl-6"
           >
-            <CaseSensitive class="h-3.5 w-3.5" />
-          </button>
-
-          <button
-            type="button"
-            :disabled="findTotal === 0"
-            class="rounded-md p-1 text-neutral-600 dark:text-neutral-300 hover:bg-neutral-200/70 dark:hover:bg-neutral-800 disabled:opacity-35 cursor-pointer"
-            title="上一個 (Shift+Enter)"
-            @click="stepFind(-1)"
-          >
-            <ChevronUp class="h-3.5 w-3.5" />
-          </button>
-
-          <button
-            type="button"
-            :disabled="findTotal === 0"
-            class="rounded-md p-1 text-neutral-600 dark:text-neutral-300 hover:bg-neutral-200/70 dark:hover:bg-neutral-800 disabled:opacity-35 cursor-pointer"
-            title="下一個 (Enter)"
-            @click="stepFind(1)"
-          >
-            <ChevronDown class="h-3.5 w-3.5" />
-          </button>
-
-          <button
-            type="button"
-            class="rounded-md p-1 text-neutral-500 hover:bg-neutral-200/70 dark:hover:bg-neutral-800 hover:text-neutral-800 dark:hover:text-neutral-200 cursor-pointer"
-            title="關閉尋找列 (Esc)"
-            @click="closeFind()"
-          >
-            <X class="h-3.5 w-3.5" />
-          </button>
-        </div>
-
-        <div
-          v-if="replaceExpanded && !notesStore.activeNote.isTrashed"
-          class="flex flex-wrap items-center gap-1.5 pl-6"
-        >
-          <input
-            v-model="replaceText"
-            type="text"
-            placeholder="取代為…"
-            class="flex-1 min-w-44 max-w-sm rounded-lg border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-950 px-2.5 py-1 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500"
-            @keydown.enter.exact.prevent="handleReplaceCurrent()"
-            @keydown.escape.prevent="closeFind()"
-          />
-          <button
-            type="button"
-            :disabled="!findQuery || findTotal === 0"
-            class="rounded-lg border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-900 hover:bg-neutral-100 dark:hover:bg-neutral-800 px-2.5 py-1 text-[11px] font-medium disabled:opacity-40 cursor-pointer"
-            @click="handleReplaceCurrent()"
-          >
-            取代
-          </button>
-          <button
-            type="button"
-            :disabled="!findQuery || findTotal === 0"
-            class="rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white px-2.5 py-1 text-[11px] font-medium disabled:opacity-40 cursor-pointer"
-            @click="handleReplaceAll()"
-          >
-            全部取代
-          </button>
+            <input
+              v-model="replaceText"
+              type="text"
+              placeholder="取代為…"
+              class="flex-1 min-w-44 max-w-sm rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-2.5 py-1 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none focus:border-[var(--accent)]"
+              @keydown.enter.exact.prevent="handleReplaceCurrent()"
+              @keydown.escape.prevent="closeFind()"
+            />
+            <button
+              type="button"
+              :disabled="!findQuery || findTotal === 0"
+              class="rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-elevated)] hover:bg-[var(--surface-hover)] px-2.5 py-1 text-[11px] font-medium text-[var(--ink-primary)] disabled:opacity-40 cursor-pointer"
+              @click="handleReplaceCurrent()"
+            >
+              取代
+            </button>
+            <button
+              type="button"
+              :disabled="!findQuery || findTotal === 0"
+              class="rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white px-2.5 py-1 text-[11px] font-medium disabled:opacity-40 cursor-pointer"
+              @click="handleReplaceAll()"
+            >
+              全部取代
+            </button>
+          </div>
         </div>
       </div>
 
@@ -1016,7 +1105,7 @@ async function openSourceUrl(url: string) {
               class="min-w-0 h-full"
               :class="
                 htmlSplitPreview
-                  ? 'w-1/2 border-r border-neutral-200 dark:border-neutral-800'
+                  ? 'w-1/2 border-r border-[var(--border-subtle)]'
                   : 'w-full'
               "
             >
@@ -1038,9 +1127,9 @@ async function openSourceUrl(url: string) {
             <div
               v-if="htmlSplitPreview"
               ref="htmlPreviewEl"
-              class="w-1/2 min-w-0 h-full overflow-y-auto px-6 py-5 tiptap-editor bg-neutral-50/40 dark:bg-neutral-900/30"
+              class="w-1/2 min-w-0 h-full overflow-y-auto px-6 py-5 tiptap-editor bg-[var(--surface-list)]"
             >
-              <div class="text-[11px] font-medium text-neutral-400 mb-3">
+              <div class="text-[11px] font-medium text-[var(--ink-muted)] mb-3">
                 HTML 即時預覽（已過濾不安全語法）
               </div>
               <div class="ProseMirror" v-html="sanitizedHtmlPreview" />
@@ -1051,22 +1140,22 @@ async function openSourceUrl(url: string) {
         <!-- Right Outline Drawer -->
         <aside
           v-if="uiStore.outlineOpen"
-          class="w-56 shrink-0 h-full border-l border-neutral-200 dark:border-neutral-800 bg-neutral-50/50 dark:bg-neutral-900/30 flex flex-col"
+          class="w-56 shrink-0 h-full border-l border-[var(--border-subtle)] bg-[var(--surface-list)] flex flex-col"
         >
-          <div class="flex items-center justify-between px-3 py-2.5 border-b border-neutral-200/70 dark:border-neutral-800">
-            <div class="flex items-center gap-1.5 text-xs font-semibold text-neutral-700 dark:text-neutral-200">
-              <ListTree class="h-3.5 w-3.5 text-indigo-500" />
+          <div class="flex items-center justify-between px-3 py-2.5 border-b border-[var(--border-subtle)]">
+            <div class="flex items-center gap-1.5 text-xs font-semibold text-[var(--ink-primary)]">
+              <ListTree class="h-3.5 w-3.5 text-[var(--accent)]" />
               <span>大綱目錄</span>
               <span
                 v-if="outlineHeadings.length > 0"
-                class="text-[10px] font-normal text-neutral-400 tabular-nums"
+                class="text-[10px] font-normal text-[var(--ink-muted)] tabular-nums"
               >
                 ({{ outlineHeadings.length }})
               </span>
             </div>
             <button
               type="button"
-              class="rounded p-0.5 text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200 cursor-pointer"
+              class="rounded p-0.5 text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
               title="關閉大綱"
               @click="uiStore.toggleOutline()"
             >
@@ -1076,9 +1165,9 @@ async function openSourceUrl(url: string) {
 
           <div
             v-if="outlineHeadings.length === 0"
-            class="flex-1 flex flex-col items-center justify-center p-4 text-center text-[11px] text-neutral-400 space-y-1"
+            class="flex-1 flex flex-col items-center justify-center p-4 text-center text-[11px] text-[var(--ink-muted)] space-y-1"
           >
-            <p class="font-medium text-neutral-500 dark:text-neutral-400">
+            <p class="font-medium text-[var(--ink-secondary)]">
               這篇筆記目前沒有標題
             </p>
             <p>使用 H1–H3 標題即可自動產生目錄</p>
@@ -1089,13 +1178,13 @@ async function openSourceUrl(url: string) {
               v-for="item in outlineHeadings"
               :key="`${item.domIndex}-${item.text}`"
               type="button"
-              class="w-full text-left rounded-lg py-1.5 pr-2 text-neutral-600 dark:text-neutral-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/50 hover:text-indigo-700 dark:hover:text-indigo-300 transition truncate cursor-pointer"
+              class="w-full text-left rounded-lg py-1.5 pr-2 text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] transition truncate cursor-pointer"
               :class="[
                 item.level === 1
-                  ? 'pl-2.5 font-semibold text-neutral-800 dark:text-neutral-100'
+                  ? 'pl-2.5 font-semibold text-[var(--ink-primary)]'
                   : item.level === 2
                     ? 'pl-5'
-                    : 'pl-7 text-[11px] text-neutral-500 dark:text-neutral-400',
+                    : 'pl-7 text-[11px] text-[var(--ink-muted)]',
               ]"
               :title="item.text"
               @click="handleJumpToHeading(item)"
@@ -1123,13 +1212,13 @@ async function openSourceUrl(url: string) {
     <!-- Empty Editor State -->
     <div
       v-else
-      class="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-3 text-neutral-400"
+      class="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-3 text-[var(--ink-muted)]"
     >
-      <p class="text-sm font-medium text-neutral-500 dark:text-neutral-400">
-        選擇一篇筆記，或按下 <kbd class="rounded border border-neutral-300 dark:border-neutral-700 px-1.5 py-0.5 text-xs font-mono">Ctrl + N</kbd> 建立新筆記
+      <p class="text-sm font-medium text-[var(--ink-secondary)]">
+        選擇一篇筆記，或按下 <kbd class="rounded border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-1.5 py-0.5 text-xs font-mono">Ctrl + N</kbd> 建立新筆記
       </p>
       <p class="text-xs">
-        支援富文本、Markdown 原始碼、HTML 原始碼三模式無縫切換，以及貼上 Markdown 自動排版。
+        支援一般排版、Markdown 與 HTML 三種模式無縫切換，貼上 Markdown 也會自動整理格式。
       </p>
     </div>
 

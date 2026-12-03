@@ -34,6 +34,9 @@ export default defineConfig({
           ) {
             return 'markdown';
           }
+          if (id.includes('pdfjs-dist')) {
+            return 'pdfjs';
+          }
         },
       },
     },

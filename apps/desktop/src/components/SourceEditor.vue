@@ -103,11 +103,18 @@ const baseTheme = EditorView.theme({
   '&': {
     height: '100%',
     fontSize: '14px',
+    backgroundColor: 'var(--surface-editor)',
+    color: 'var(--ink-primary)',
+  },
+  '.cm-gutters': {
+    backgroundColor: 'var(--surface-editor)',
+    borderRight: '1px solid var(--border-subtle)',
+    color: 'var(--ink-muted)',
   },
   '.cm-scroller': {
     fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
-    lineHeight: '1.65',
-    padding: '16px 20px',
+    lineHeight: '1.7',
+    padding: '20px 28px',
   },
   '&.cm-focused': {
     outline: 'none',

@@ -7,6 +7,7 @@ import {
   htmlToPlainText,
   markdownToHtml,
   sanitizeHtml,
+  toWebviewMediaUrl,
 } from '@/utils/content';
 import { parseMarkdownFrontmatter } from '@/utils/frontmatter';
 
@@ -27,6 +28,7 @@ export interface ImportedNotePayload {
 export interface ImportSelectionResult {
   upnxPaths: string[];
   enexPaths: string[];
+  pdfPaths: string[];
   notes: ImportedNotePayload[];
 }
 
@@ -106,6 +108,93 @@ export async function exportNoteToFile(
   return true;
 }
 
+/**
+ * Renders the note into an off-screen print sheet and triggers the native OS Print / Save-as-PDF dialog.
+ */
+export async function exportNoteToPdf(note: Note): Promise<boolean> {
+  if (typeof document === 'undefined' || typeof window === 'undefined') {
+    return false;
+  }
+
+  document.getElementById('mynote-print-sheet')?.remove();
+
+  const sheet = document.createElement('div');
+  sheet.id = 'mynote-print-sheet';
+
+  const titleEl = document.createElement('h1');
+  titleEl.className = 'mynote-print-title';
+  titleEl.textContent = note.title.trim() || '未命名筆記';
+  sheet.appendChild(titleEl);
+
+  if (note.sourceUrl || note.tags.length > 0) {
+    const metaEl = document.createElement('div');
+    metaEl.className = 'mynote-print-meta';
+    const metaParts: string[] = [];
+    if (note.tags.length > 0) {
+      metaParts.push(note.tags.map((t) => `#${t.name}`).join(' '));
+    }
+    if (note.sourceUrl) {
+      metaParts.push(`來源：${note.sourceUrl}`);
+    }
+    metaEl.textContent = metaParts.join(' · ');
+    sheet.appendChild(metaEl);
+  }
+
+  const bodyEl = document.createElement('div');
+  bodyEl.className = 'mynote-print-body';
+  bodyEl.innerHTML = sanitizeHtml(note.contentHtml);
+
+  for (const img of Array.from(bodyEl.querySelectorAll('img'))) {
+    const rawSrc = img.getAttribute('src');
+    if (rawSrc) {
+      img.setAttribute('src', toWebviewMediaUrl(rawSrc));
+    }
+    img.setAttribute('loading', 'eager');
+  }
+
+  sheet.appendChild(bodyEl);
+  document.body.appendChild(sheet);
+
+  const imgs = Array.from(sheet.querySelectorAll('img'));
+  if (imgs.length > 0) {
+    await Promise.race([
+      Promise.all(
+        imgs.map(
+          (img) =>
+            new Promise<void>((resolve) => {
+              if (img.complete) {
+                resolve();
+                return;
+              }
+              img.addEventListener('load', () => resolve(), { once: true });
+              img.addEventListener('error', () => resolve(), { once: true });
+            }),
+        ),
+      ),
+      new Promise<void>((resolve) => setTimeout(resolve, 3000)),
+    ]);
+  }
+
+  const prevTitle = document.title;
+  document.title = sanitizeFilename(note.title);
+
+  const cleanup = () => {
+    sheet.remove();
+    document.title = prevTitle;
+  };
+  window.addEventListener('afterprint', cleanup, { once: true });
+
+  try {
+    window.print();
+  } catch (err) {
+    window.removeEventListener('afterprint', cleanup);
+    cleanup();
+    throw err;
+  }
+
+  return true;
+}
+
 function normalizeFilePathInput(raw: string): string {
   const trimmed = raw.trim();
   if (
@@ -126,6 +215,7 @@ export async function parseImportFilePaths(
   const paths = rawPaths.map(normalizeFilePathInput).filter(Boolean);
   const upnxPaths: string[] = [];
   const enexPaths: string[] = [];
+  const pdfPaths: string[] = [];
   const notes: ImportedNotePayload[] = [];
 
   for (const path of paths) {
@@ -137,6 +227,11 @@ export async function parseImportFilePaths(
 
     if (lower.endsWith('.enex')) {
       enexPaths.push(path);
+      continue;
+    }
+
+    if (lower.endsWith('.pdf')) {
+      pdfPaths.push(path);
       continue;
     }
 
@@ -204,25 +299,25 @@ export async function parseImportFilePaths(
     });
   }
 
-  return { upnxPaths, enexPaths, notes };
+  return { upnxPaths, enexPaths, pdfPaths, notes };
 }
 
 /**
- * Opens a multi-file picker for UpNote `.upnx` backups, Markdown, HTML, plain text, or Evernote `.enex` files.
+ * Opens a multi-file picker for UpNote `.upnx` backups, Markdown, HTML, plain text, Evernote `.enex`, or PDF files.
  */
 export async function importNotesFromFiles(): Promise<ImportSelectionResult> {
   const selected = await open({
-    title: '匯入筆記（UpNote .upnx / Markdown / HTML / Evernote .enex / 純文字）',
+    title: '匯入筆記（UpNote .upnx / Markdown / HTML / Evernote .enex / PDF / 純文字）',
     multiple: true,
     filters: [
       {
         name: '支援的筆記與備份檔',
-        extensions: ['upnx', 'md', 'markdown', 'html', 'htm', 'txt', 'enex'],
+        extensions: ['upnx', 'md', 'markdown', 'html', 'htm', 'txt', 'enex', 'pdf'],
       },
     ],
   });
 
-  if (!selected) return { upnxPaths: [], enexPaths: [], notes: [] };
+  if (!selected) return { upnxPaths: [], enexPaths: [], pdfPaths: [], notes: [] };
   const paths = Array.isArray(selected) ? selected : [selected];
   return parseImportFilePaths(paths);
 }

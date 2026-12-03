@@ -490,8 +490,8 @@ function scrollToHeading(domIndex: number) {
 
 function btnClass(active: boolean) {
   return active
-    ? 'bg-indigo-100 dark:bg-indigo-900/60 text-indigo-700 dark:text-indigo-300'
-    : 'text-neutral-600 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800';
+    ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+    : 'text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]';
 }
 
 defineExpose({
@@ -510,8 +510,9 @@ defineExpose({
     <!-- Formatting Toolbar -->
     <div
       v-if="editor && editable !== false"
-      class="flex flex-wrap items-center gap-0.5 border-b border-neutral-200/80 dark:border-neutral-800 px-4 py-1.5 bg-neutral-50/70 dark:bg-neutral-900/40"
+      class="border-b border-[var(--border-subtle)]/70 bg-[var(--surface-editor)]"
     >
+      <div class="px-8 py-1.5 flex flex-wrap items-center gap-0.5">
       <button
         type="button"
         class="rounded-lg p-1.5 transition"
@@ -540,7 +541,7 @@ defineExpose({
         <Heading3 class="h-4 w-4" />
       </button>
 
-      <div class="mx-1 h-4 w-px bg-neutral-200 dark:bg-neutral-700" />
+      <div class="mx-1 h-4 w-px bg-[var(--border-subtle)]" />
 
       <button
         type="button"
@@ -588,7 +589,7 @@ defineExpose({
         <Highlighter class="h-4 w-4" />
       </button>
 
-      <div class="mx-1 h-4 w-px bg-neutral-200 dark:bg-neutral-700" />
+      <div class="mx-1 h-4 w-px bg-[var(--border-subtle)]" />
 
       <button
         type="button"
@@ -618,7 +619,7 @@ defineExpose({
         <CheckSquare class="h-4 w-4" />
       </button>
 
-      <div class="mx-1 h-4 w-px bg-neutral-200 dark:bg-neutral-700" />
+      <div class="mx-1 h-4 w-px bg-[var(--border-subtle)]" />
 
       <button
         type="button"
@@ -658,7 +659,7 @@ defineExpose({
       </button>
       <button
         type="button"
-        class="rounded-lg p-1.5 transition text-neutral-600 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800"
+        class="rounded-lg p-1.5 transition text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] cursor-pointer"
         title="插入圖片或附件"
         @click="emit('requestAttachment')"
       >
@@ -681,18 +682,18 @@ defineExpose({
       </button>
       <button
         type="button"
-        class="rounded-lg p-1.5 transition text-neutral-600 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800"
+        class="rounded-lg p-1.5 transition text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] cursor-pointer"
         title="分隔線"
         @click="editor.chain().focus().setHorizontalRule().run()"
       >
         <Minus class="h-4 w-4" />
       </button>
 
-      <div class="mx-1 h-4 w-px bg-neutral-200 dark:bg-neutral-700" />
+      <div class="mx-1 h-4 w-px bg-[var(--border-subtle)]" />
 
       <button
         type="button"
-        class="rounded-lg p-1.5 transition text-neutral-600 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 disabled:opacity-35"
+        class="rounded-lg p-1.5 transition text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:opacity-35 cursor-pointer"
         title="復原"
         :disabled="!editor.can().undo()"
         @click="editor.chain().focus().undo().run()"
@@ -701,18 +702,19 @@ defineExpose({
       </button>
       <button
         type="button"
-        class="rounded-lg p-1.5 transition text-neutral-600 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 disabled:opacity-35"
+        class="rounded-lg p-1.5 transition text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:opacity-35 cursor-pointer"
         title="重做"
         :disabled="!editor.can().redo()"
         @click="editor.chain().focus().redo().run()"
       >
         <Redo2 class="h-4 w-4" />
       </button>
+      </div>
     </div>
 
     <!-- Scrollable Writing Area -->
-    <div ref="scrollContainerEl" class="flex-1 min-h-0 overflow-y-auto px-10 py-5 tiptap-editor">
-      <div class="max-w-4xl">
+    <div ref="scrollContainerEl" class="flex-1 min-h-0 overflow-y-auto tiptap-editor">
+      <div class="max-w-4xl px-8 py-5">
         <EditorContent :editor="editor" />
       </div>
     </div>

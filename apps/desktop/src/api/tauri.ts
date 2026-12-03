@@ -326,6 +326,10 @@ export function readImportTextFile(filePath: string): Promise<string> {
   return invokeCmd('read_import_text_file', { filePath });
 }
 
+export function readImportPdfBytes(filePath: string): Promise<ArrayBuffer> {
+  return invokeCmd('read_import_pdf_bytes', { filePath });
+}
+
 export function checkForUpdate(): Promise<UpdateCheckResult> {
   return invokeCmd('check_for_update');
 }

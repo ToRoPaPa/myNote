@@ -20,6 +20,7 @@ import {
   type ImportSelectionResult,
 } from '@/utils/io';
 import { extractClippedPage, rewriteImageUrls, type ClipMode } from '@/utils/webclipper';
+import { extractPdfContent } from '@/utils/pdf';
 import { useSyncStore } from './sync';
 
 export type SidebarView =
@@ -844,6 +845,7 @@ export const useNotesStore = defineStore('notes', () => {
     if (
       selection.upnxPaths.length === 0 &&
       selection.enexPaths.length === 0 &&
+      selection.pdfPaths.length === 0 &&
       selection.notes.length === 0
     ) {
       return {
@@ -883,6 +885,30 @@ export const useNotesStore = defineStore('notes', () => {
         notebooksImported += report.notebooksImported;
         attachmentsImported += report.attachmentsImported;
         skippedDuplicates += report.skippedDuplicates;
+      }
+
+      for (const pdfPath of selection.pdfPaths) {
+        const base = pdfPath.split(/[/\\]/).pop() ?? '匯入的 PDF';
+        const fallbackTitle = base.replace(/\.pdf$/i, '') || '匯入的 PDF';
+        const buf = await api.readImportPdfBytes(pdfPath);
+        const extracted = await extractPdfContent(new Uint8Array(buf), fallbackTitle);
+
+        const created = await api.createNote({
+          notebookId: defaultNotebookId,
+          title: extracted.title,
+          contentHtml: extracted.contentHtml,
+          contentPlain: htmlToPlainText(extracted.contentHtml),
+          editorMode: 'wysiwyg',
+        });
+        notesImported += 1;
+        lastCreated = created;
+
+        try {
+          await api.saveAttachmentFromPath(created.id, pdfPath);
+          attachmentsImported += 1;
+        } catch {
+          // Keep imported note even if original PDF attachment save fails
+        }
       }
 
       for (const item of selection.notes) {

@@ -1013,6 +1013,47 @@ pub fn read_import_text_file(raw_path: &str) -> Result<String, AppError> {
     Ok(text.trim_start_matches('\u{feff}').to_string())
 }
 
+const MAX_IMPORT_PDF_BYTES: u64 = 200 * 1024 * 1024;
+
+/// Reads a `.pdf` file path explicitly supplied for import and validates size and extension.
+pub fn read_import_pdf_bytes(raw_path: &str) -> Result<Vec<u8>, AppError> {
+    let unquoted = unquote_import_path(raw_path);
+
+    if unquoted.is_empty() {
+        return Err(AppError::InvalidInput("請輸入有效的檔案路徑".into()));
+    }
+
+    let path = Path::new(unquoted);
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_default();
+
+    if ext != "pdf" {
+        return Err(AppError::InvalidInput(
+            "不支援的 PDF 匯入格式（僅支援 .pdf）".into(),
+        ));
+    }
+
+    if !path.is_file() {
+        return Err(AppError::NotFound(format!(
+            "找不到檔案：{}",
+            path.display()
+        )));
+    }
+
+    let meta = fs::metadata(path)?;
+    if meta.len() > MAX_IMPORT_PDF_BYTES {
+        return Err(AppError::InvalidInput(format!(
+            "PDF 檔案超過上限 200 MiB（{} bytes）",
+            meta.len()
+        )));
+    }
+
+    Ok(fs::read(path)?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1148,6 +1189,30 @@ mod tests {
         let missing = tmp.path().join("missing.enex");
         assert!(matches!(
             read_import_text_file(&missing.to_string_lossy()),
+            Err(AppError::NotFound(_))
+        ));
+    }
+
+    #[test]
+    fn read_import_pdf_bytes_validates_extension_quotes_and_missing_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pdf_path = tmp.path().join("講義.pdf");
+        fs::write(&pdf_path, b"%PDF-1.4\n%test").unwrap();
+
+        let quoted = format!("\"{}\"", pdf_path.display());
+        let bytes = read_import_pdf_bytes(&quoted).unwrap();
+        assert_eq!(bytes, b"%PDF-1.4\n%test");
+
+        let bad_ext = tmp.path().join("note.txt");
+        fs::write(&bad_ext, b"hello").unwrap();
+        assert!(matches!(
+            read_import_pdf_bytes(&bad_ext.to_string_lossy()),
+            Err(AppError::InvalidInput(_))
+        ));
+
+        let missing = tmp.path().join("missing.pdf");
+        assert!(matches!(
+            read_import_pdf_bytes(&missing.to_string_lossy()),
             Err(AppError::NotFound(_))
         ));
     }

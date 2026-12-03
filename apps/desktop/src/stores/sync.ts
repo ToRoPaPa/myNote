@@ -1,7 +1,7 @@
 import { ref } from 'vue';
 import { defineStore } from 'pinia';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
-import type { SyncRunSummary, SyncStatus } from '@mynote/shared';
+import type { SyncProgressEvent, SyncRunSummary, SyncStatus } from '@mynote/shared';
 import * as api from '@/api/tauri';
 import { useNotesStore } from './notes';
 import { useUiStore } from './ui';
@@ -26,8 +26,10 @@ export const useSyncStore = defineStore('sync', () => {
   const modalOpen = ref(false);
   const busy = ref(false);
   const lastSummary = ref<SyncRunSummary | null>(null);
+  const progress = ref<SyncProgressEvent | null>(null);
 
   let unlisten: UnlistenFn | null = null;
+  let unlistenProgress: UnlistenFn | null = null;
 
   async function refreshStatus() {
     try {
@@ -39,10 +41,21 @@ export const useSyncStore = defineStore('sync', () => {
 
   async function init() {
     await refreshStatus();
+    if (!unlistenProgress) {
+      try {
+        unlistenProgress = await listen<SyncProgressEvent>('sync-progress', (event) => {
+          progress.value = event.payload;
+          status.value = { ...status.value, syncing: true };
+        });
+      } catch {
+        // Running outside Tauri event system
+      }
+    }
     if (!unlisten) {
       try {
         unlisten = await listen<SyncRunSummary>('sync-updated', async (event) => {
           lastSummary.value = event.payload;
+          progress.value = null;
           await refreshStatus();
           const notesStore = useNotesStore();
           const uiStore = useUiStore();
@@ -71,6 +84,10 @@ export const useSyncStore = defineStore('sync', () => {
     if (unlisten) {
       unlisten();
       unlisten = null;
+    }
+    if (unlistenProgress) {
+      unlistenProgress();
+      unlistenProgress = null;
     }
   }
 
@@ -185,6 +202,7 @@ export const useSyncStore = defineStore('sync', () => {
   async function syncNow() {
     if (busy.value) return null;
     busy.value = true;
+    progress.value = null;
     status.value = { ...status.value, syncing: true };
     try {
       const summary = await api.syncNow();
@@ -195,6 +213,7 @@ export const useSyncStore = defineStore('sync', () => {
       await refreshStatus();
       throw err;
     } finally {
+      progress.value = null;
       busy.value = false;
     }
   }
@@ -204,6 +223,7 @@ export const useSyncStore = defineStore('sync', () => {
     modalOpen,
     busy,
     lastSummary,
+    progress,
     init,
     cleanup,
     refreshStatus,

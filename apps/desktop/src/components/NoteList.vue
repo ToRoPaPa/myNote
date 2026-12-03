@@ -24,7 +24,7 @@ const emit = defineEmits<{
   requestBatchDeletePermanent: [ids: string[], onDone: () => void];
 }>();
 
-const ITEM_HEIGHT = 92;
+const ITEM_HEIGHT = 88;
 const OVERSCAN = 6;
 
 const SORT_OPTIONS: { field: NoteSortField; label: string }[] = [
@@ -407,23 +407,23 @@ defineExpose({ focusSearch });
 </script>
 
 <template>
-  <section class="w-72 shrink-0 h-full flex flex-col border-r border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-950">
+  <section class="w-[280px] shrink-0 h-full flex flex-col border-r border-[var(--border-subtle)] bg-[var(--surface-list)]">
     <!-- Search & Header -->
-    <div class="p-3 space-y-2.5 border-b border-neutral-200/80 dark:border-neutral-800">
+    <div class="p-3 space-y-2 border-b border-[var(--border-subtle)]">
       <div class="relative flex items-center">
-        <Search class="h-4 w-4 text-neutral-400 absolute left-3 pointer-events-none" />
+        <Search class="h-3.5 w-3.5 text-[var(--ink-muted)] absolute left-3 pointer-events-none" />
         <input
           ref="searchInputEl"
           :value="notesStore.searchQuery"
           type="text"
           placeholder="搜尋筆記… (Ctrl+K)"
-          class="w-full rounded-xl border border-neutral-200 dark:border-neutral-800 bg-neutral-100/80 dark:bg-neutral-900 pl-9 pr-8 py-1.5 text-sm placeholder:text-neutral-400 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:bg-white dark:focus:bg-neutral-950 transition"
+          class="w-full rounded-lg border border-transparent bg-[var(--surface-subtle)] pl-8.5 pr-8 py-1.5 text-[13px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none focus:border-[var(--accent)] focus:bg-[var(--surface-elevated)] transition"
           @input="notesStore.setSearchQuery(($event.target as HTMLInputElement).value)"
         />
         <button
           v-if="notesStore.searchQuery"
           type="button"
-          class="absolute right-2 rounded p-0.5 text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200"
+          class="absolute right-2 rounded p-0.5 text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
           title="清除搜尋"
           @click="notesStore.setSearchQuery('')"
         >
@@ -433,10 +433,10 @@ defineExpose({ focusSearch });
 
       <div class="flex items-center justify-between gap-2 px-1">
         <div class="flex items-center gap-1.5 min-w-0">
-          <h2 class="text-xs font-semibold text-neutral-600 dark:text-neutral-300 truncate">
+          <h2 class="text-xs font-semibold text-[var(--ink-secondary)] truncate">
             {{ isSearchActive ? `搜尋「${notesStore.searchQuery.trim()}」` : notesStore.activeViewTitle }}
           </h2>
-          <span class="text-[11px] text-neutral-400 tabular-nums shrink-0">
+          <span class="text-[11px] text-[var(--ink-muted)] tabular-nums shrink-0">
             {{ isSearchActive && notesStore.isSearching ? '搜尋中…' : `${rows.length} 篇` }}
           </span>
         </div>
@@ -449,7 +449,7 @@ defineExpose({ focusSearch });
           >
             <button
               type="button"
-              class="inline-flex items-center gap-1 rounded-lg px-1.5 py-1 text-[11px] text-neutral-500 hover:bg-neutral-100 dark:hover:bg-neutral-900 hover:text-neutral-800 dark:hover:text-neutral-200 transition cursor-pointer"
+              class="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] transition cursor-pointer"
               title="選擇排序依據"
               @click="sortMenuOpen = !sortMenuOpen"
             >
@@ -459,7 +459,7 @@ defineExpose({ focusSearch });
 
             <button
               type="button"
-              class="rounded-lg p-1 text-neutral-500 hover:bg-neutral-100 dark:hover:bg-neutral-900 hover:text-indigo-600 dark:hover:text-indigo-400 transition cursor-pointer"
+              class="rounded-md p-1 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] transition cursor-pointer"
               :title="
                 uiStore.noteSortDirection === 'desc'
                   ? '目前：降序（點擊切換為順序）'
@@ -476,16 +476,16 @@ defineExpose({ focusSearch });
 
             <div
               v-if="sortMenuOpen"
-              class="absolute right-0 top-full mt-1 z-30 w-44 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 shadow-xl p-1.5 text-xs space-y-1"
+              class="absolute right-0 top-full mt-1 z-30 w-44 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] shadow-lg p-1.5 text-xs space-y-1"
             >
-              <div class="px-2 py-1 text-[10px] font-medium text-neutral-400">
+              <div class="px-2 py-1 text-[10px] font-medium text-[var(--ink-muted)]">
                 排序屬性
               </div>
               <button
                 v-for="opt in SORT_OPTIONS"
                 :key="opt.field"
                 type="button"
-                class="w-full flex items-center justify-between rounded-lg px-2 py-1.5 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-neutral-700 dark:text-neutral-200 cursor-pointer"
+                class="w-full flex items-center justify-between rounded-lg px-2 py-1.5 hover:bg-[var(--surface-hover)] text-[var(--ink-primary)] cursor-pointer"
                 @click="
                   uiStore.setNoteSortField(opt.field);
                   sortMenuOpen = false;
@@ -494,17 +494,17 @@ defineExpose({ focusSearch });
                 <span>{{ opt.label }}</span>
                 <Check
                   v-if="uiStore.noteSortField === opt.field"
-                  class="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400"
+                  class="h-3.5 w-3.5 text-[var(--accent)]"
                 />
               </button>
 
-              <div class="my-1 border-t border-neutral-100 dark:border-neutral-800" />
-              <div class="px-2 py-1 text-[10px] font-medium text-neutral-400">
+              <div class="my-1 border-t border-[var(--border-subtle)]" />
+              <div class="px-2 py-1 text-[10px] font-medium text-[var(--ink-muted)]">
                 排列方向
               </div>
               <button
                 type="button"
-                class="w-full flex items-center justify-between rounded-lg px-2 py-1.5 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-neutral-700 dark:text-neutral-200 cursor-pointer"
+                class="w-full flex items-center justify-between rounded-lg px-2 py-1.5 hover:bg-[var(--surface-hover)] text-[var(--ink-primary)] cursor-pointer"
                 @click="
                   uiStore.setNoteSortDirection('desc');
                   sortMenuOpen = false;
@@ -513,12 +513,12 @@ defineExpose({ focusSearch });
                 <span>降序（新→舊 / Z→A）</span>
                 <Check
                   v-if="uiStore.noteSortDirection === 'desc'"
-                  class="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400"
+                  class="h-3.5 w-3.5 text-[var(--accent)]"
                 />
               </button>
               <button
                 type="button"
-                class="w-full flex items-center justify-between rounded-lg px-2 py-1.5 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-neutral-700 dark:text-neutral-200 cursor-pointer"
+                class="w-full flex items-center justify-between rounded-lg px-2 py-1.5 hover:bg-[var(--surface-hover)] text-[var(--ink-primary)] cursor-pointer"
                 @click="
                   uiStore.setNoteSortDirection('asc');
                   sortMenuOpen = false;
@@ -527,7 +527,7 @@ defineExpose({ focusSearch });
                 <span>順序（舊→新 / A→Z）</span>
                 <Check
                   v-if="uiStore.noteSortDirection === 'asc'"
-                  class="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400"
+                  class="h-3.5 w-3.5 text-[var(--accent)]"
                 />
               </button>
             </div>
@@ -536,11 +536,11 @@ defineExpose({ focusSearch });
           <button
             v-if="rows.length > 0"
             type="button"
-            class="rounded-lg p-1 transition cursor-pointer"
+            class="rounded-md p-1 transition cursor-pointer"
             :class="
               multiSelectMode
-                ? 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400'
-                : 'text-neutral-500 hover:bg-neutral-100 dark:hover:bg-neutral-900 hover:text-indigo-600 dark:hover:text-indigo-400'
+                ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+                : 'text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]'
             "
             title="多選批次操作（或按住 Ctrl/Shift 點擊筆記）"
             @click="toggleMultiSelectMode()"
@@ -554,23 +554,23 @@ defineExpose({ focusSearch });
     <!-- Batch Multi-Select Toolbar -->
     <div
       v-if="multiSelectMode"
-      class="border-b border-neutral-200 dark:border-neutral-800 bg-indigo-50/60 dark:bg-indigo-950/25 px-3 py-2 space-y-2 text-xs shrink-0"
+      class="border-b border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-3 py-2 space-y-2 text-xs shrink-0"
     >
       <div class="flex items-center justify-between gap-2">
-        <span class="font-medium text-indigo-700 dark:text-indigo-300 tabular-nums">
+        <span class="font-medium text-[var(--accent)] tabular-nums">
           已選 {{ selectedCount }} / {{ rows.length }} 篇
         </span>
         <div class="flex items-center gap-2 text-[11px]">
           <button
             type="button"
-            class="text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
+            class="text-[var(--accent)] hover:underline cursor-pointer"
             @click="toggleSelectAll()"
           >
             {{ allSelected ? '取消全選' : '全選' }}
           </button>
           <button
             type="button"
-            class="text-neutral-500 hover:text-neutral-800 dark:hover:text-neutral-200 cursor-pointer"
+            class="text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-pointer"
             @click="exitMultiSelect()"
           >
             完成
@@ -584,33 +584,33 @@ defineExpose({ focusSearch });
           <button
             type="button"
             :disabled="selectedCount === 0 || batchBusy"
-            class="inline-flex items-center gap-1 rounded-lg border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-900 hover:bg-neutral-100 dark:hover:bg-neutral-800 px-2 py-1 text-[11px] font-medium text-neutral-700 dark:text-neutral-200 disabled:opacity-40 cursor-pointer"
+            class="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-elevated)] hover:bg-[var(--surface-hover)] px-2 py-1 text-[11px] font-medium text-[var(--ink-primary)] disabled:opacity-40 cursor-pointer"
             @click="
               batchTagMenuOpen = false;
               batchMoveMenuOpen = !batchMoveMenuOpen;
             "
           >
-            <FolderInput class="h-3 w-3 text-indigo-500" />
+            <FolderInput class="h-3 w-3 text-[var(--accent)]" />
             <span>移動</span>
           </button>
 
           <div
             v-if="batchMoveMenuOpen"
-            class="absolute left-0 top-full mt-1 z-30 w-52 max-h-60 overflow-y-auto rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 shadow-xl p-1 text-xs space-y-0.5"
+            class="absolute left-0 top-full mt-1 z-30 w-52 max-h-60 overflow-y-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] shadow-lg p-1 text-xs space-y-0.5"
           >
             <button
               type="button"
-              class="w-full flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-left text-neutral-800 dark:text-neutral-100 hover:bg-neutral-100 dark:hover:bg-neutral-800 cursor-pointer"
+              class="w-full flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-left text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] cursor-pointer"
               @click="handleBatchMove(null, '未分類')"
             >
-              <Inbox class="h-3.5 w-3.5 shrink-0 text-neutral-400" />
+              <Inbox class="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]" />
               <span class="truncate">未分類</span>
             </button>
             <button
               v-for="opt in notesStore.flatNotebookOptions"
               :key="opt.id"
               type="button"
-              class="w-full text-left rounded-lg px-2.5 py-1.5 text-neutral-800 dark:text-neutral-100 hover:bg-neutral-100 dark:hover:bg-neutral-800 truncate cursor-pointer"
+              class="w-full text-left rounded-lg px-2.5 py-1.5 text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] truncate cursor-pointer"
               @click="handleBatchMove(opt.id, opt.label.trim())"
             >
               {{ opt.label }}
@@ -623,41 +623,41 @@ defineExpose({ focusSearch });
           <button
             type="button"
             :disabled="selectedCount === 0 || batchBusy"
-            class="inline-flex items-center gap-1 rounded-lg border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-900 hover:bg-neutral-100 dark:hover:bg-neutral-800 px-2 py-1 text-[11px] font-medium text-neutral-700 dark:text-neutral-200 disabled:opacity-40 cursor-pointer"
+            class="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-elevated)] hover:bg-[var(--surface-hover)] px-2 py-1 text-[11px] font-medium text-[var(--ink-primary)] disabled:opacity-40 cursor-pointer"
             @click="
               batchMoveMenuOpen = false;
               batchTagMenuOpen = !batchTagMenuOpen;
             "
           >
-            <Tag class="h-3 w-3 text-indigo-500" />
+            <Tag class="h-3 w-3 text-[var(--accent)]" />
             <span>加標籤</span>
           </button>
 
           <div
             v-if="batchTagMenuOpen"
-            class="absolute left-0 top-full mt-1 z-30 w-52 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 shadow-xl p-2 text-xs space-y-1.5"
+            class="absolute left-0 top-full mt-1 z-30 w-52 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] shadow-lg p-2 text-xs space-y-1.5"
           >
             <form class="flex items-center gap-1" @submit.prevent="handleBatchAddTag(batchTagInput)">
               <input
                 v-model="batchTagInput"
                 type="text"
                 placeholder="輸入新標籤或篩選…"
-                class="flex-1 min-w-0 rounded-lg border border-neutral-300 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-950 px-2 py-1 text-[11px] focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                class="flex-1 min-w-0 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-2 py-1 text-[11px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none focus:border-[var(--accent)]"
               />
               <button
                 type="submit"
                 :disabled="!batchTagInput.trim()"
-                class="rounded-lg bg-indigo-600 text-white px-2 py-1 text-[11px] font-medium disabled:opacity-40 cursor-pointer"
+                class="rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white px-2 py-1 text-[11px] font-medium disabled:opacity-40 cursor-pointer"
               >
                 套用
               </button>
             </form>
-            <div v-if="filteredBatchTags.length > 0" class="max-h-40 overflow-y-auto space-y-0.5 pt-1 border-t border-neutral-100 dark:border-neutral-800">
+            <div v-if="filteredBatchTags.length > 0" class="max-h-40 overflow-y-auto space-y-0.5 pt-1 border-t border-[var(--border-subtle)]">
               <button
                 v-for="t in filteredBatchTags"
                 :key="t.id"
                 type="button"
-                class="w-full text-left rounded-lg px-2 py-1 text-[11px] text-neutral-700 dark:text-neutral-200 hover:bg-indigo-50 dark:hover:bg-indigo-950/50 truncate cursor-pointer"
+                class="w-full text-left rounded-lg px-2 py-1 text-[11px] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] truncate cursor-pointer"
                 @click="handleBatchAddTag(t.name)"
               >
                 # {{ t.name }}
@@ -670,7 +670,7 @@ defineExpose({ focusSearch });
         <button
           type="button"
           :disabled="selectedCount === 0 || batchBusy"
-          class="inline-flex items-center gap-1 rounded-lg border border-rose-200 dark:border-rose-900/70 bg-white dark:bg-neutral-900 hover:bg-rose-50 dark:hover:bg-rose-950/40 px-2 py-1 text-[11px] font-medium text-rose-600 dark:text-rose-400 disabled:opacity-40 cursor-pointer"
+          class="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-elevated)] hover:bg-rose-500/10 px-2 py-1 text-[11px] font-medium text-rose-600 dark:text-rose-400 disabled:opacity-40 cursor-pointer"
           @click="handleBatchTrash()"
         >
           <Trash2 class="h-3 w-3" />
@@ -682,17 +682,17 @@ defineExpose({ focusSearch });
         <button
           type="button"
           :disabled="selectedCount === 0 || batchBusy"
-          class="inline-flex items-center gap-1 rounded-lg border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-900 hover:bg-neutral-100 dark:hover:bg-neutral-800 px-2.5 py-1 text-[11px] font-medium text-neutral-700 dark:text-neutral-200 disabled:opacity-40 cursor-pointer"
+          class="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-elevated)] hover:bg-[var(--surface-hover)] px-2.5 py-1 text-[11px] font-medium text-[var(--ink-primary)] disabled:opacity-40 cursor-pointer"
           @click="handleBatchRestore()"
         >
-          <RotateCcw class="h-3 w-3 text-emerald-500" />
+          <RotateCcw class="h-3 w-3 text-[var(--accent-bookmark)]" />
           <span>批次還原</span>
         </button>
 
         <button
           type="button"
           :disabled="selectedCount === 0 || batchBusy"
-          class="inline-flex items-center gap-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white px-2.5 py-1 text-[11px] font-medium disabled:opacity-40 cursor-pointer"
+          class="inline-flex items-center gap-1 rounded-lg bg-rose-600/90 hover:bg-rose-600 text-white px-2.5 py-1 text-[11px] font-medium disabled:opacity-40 cursor-pointer"
           @click="requestBatchDeletePermanent()"
         >
           <Trash2 class="h-3 w-3" />
@@ -709,7 +709,7 @@ defineExpose({ focusSearch });
     >
       <div
         v-if="rows.length === 0"
-        class="h-full flex flex-col items-center justify-center p-6 text-center text-xs text-neutral-400 space-y-2"
+        class="h-full flex flex-col items-center justify-center p-6 text-center text-xs text-[var(--ink-muted)] space-y-2.5"
       >
         <p v-if="isSearchActive">找不到符合「{{ notesStore.searchQuery.trim() }}」的筆記</p>
         <p v-else-if="notesStore.isTrashView">垃圾桶目前是空的</p>
@@ -717,7 +717,7 @@ defineExpose({ focusSearch });
         <button
           v-if="!isSearchActive && !notesStore.isTrashView"
           type="button"
-          class="rounded-lg bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-300 px-3 py-1.5 font-medium hover:bg-indigo-100 dark:hover:bg-indigo-900/60 transition cursor-pointer"
+          class="rounded-lg bg-[var(--accent-soft)] text-[var(--accent)] px-3 py-1.5 font-medium hover:opacity-90 transition cursor-pointer"
           @click="notesStore.createNewNote()"
         >
           + 建立第一篇筆記
@@ -728,7 +728,7 @@ defineExpose({ focusSearch });
         <div
           v-for="(entry, idx) in visibleWindow.items"
           :key="entry.id"
-          class="absolute left-0 right-0 px-2 py-1"
+          class="absolute left-0 right-0 px-2 py-0.5"
           :style="{
             top: `${(visibleWindow.start + idx) * ITEM_HEIGHT}px`,
             height: `${ITEM_HEIGHT}px`,
@@ -736,18 +736,19 @@ defineExpose({ focusSearch });
         >
           <button
             type="button"
-            class="w-full h-full text-left rounded-xl p-2.5 border transition flex flex-col justify-between cursor-pointer select-none"
+            class="relative w-full h-full text-left rounded-lg px-3 py-2.5 border-b border-[var(--border-subtle)]/60 transition flex flex-col justify-between cursor-pointer select-none overflow-hidden"
             :class="
-              multiSelectMode
-                ? selectedIds.has(entry.id)
-                  ? 'border-indigo-500/60 bg-indigo-50/80 dark:bg-indigo-950/45 shadow-2xs'
-                  : 'border-transparent hover:bg-neutral-100/80 dark:hover:bg-neutral-900/80'
-                : notesStore.activeNote?.id === entry.id
-                  ? 'border-indigo-500/50 bg-indigo-50/70 dark:bg-indigo-950/40 shadow-2xs'
-                  : 'border-transparent hover:bg-neutral-100/80 dark:hover:bg-neutral-900/80'
+              (multiSelectMode ? selectedIds.has(entry.id) : notesStore.activeNote?.id === entry.id)
+                ? 'bg-[var(--surface-active)] border-b-transparent'
+                : 'hover:bg-[var(--surface-hover)]/70'
             "
             @click="handleRowClick(entry, $event)"
           >
+            <span
+              v-if="multiSelectMode ? selectedIds.has(entry.id) : notesStore.activeNote?.id === entry.id"
+              class="absolute left-0 top-2 bottom-2 w-[3px] rounded-r-full bg-[var(--accent)]"
+            />
+
             <div class="flex items-center justify-between gap-1.5">
               <div class="flex items-center gap-1.5 min-w-0">
                 <span
@@ -755,23 +756,23 @@ defineExpose({ focusSearch });
                   class="h-4 w-4 rounded border flex items-center justify-center shrink-0 transition"
                   :class="
                     selectedIds.has(entry.id)
-                      ? 'bg-indigo-600 border-indigo-600 text-white'
-                      : 'border-neutral-300 dark:border-neutral-600 bg-white dark:bg-neutral-900'
+                      ? 'bg-[var(--accent)] border-[var(--accent)] text-white'
+                      : 'border-[var(--border-strong)] bg-[var(--surface-elevated)]'
                   "
                 >
                   <Check v-if="selectedIds.has(entry.id)" class="h-3 w-3" />
                 </span>
                 <Pin
                   v-if="entry.data.isPinned"
-                  class="h-3.5 w-3.5 shrink-0 text-amber-500"
+                  class="h-3 w-3 shrink-0 text-[var(--accent)]"
                 />
-                <span class="truncate text-sm font-medium text-neutral-900 dark:text-neutral-100">
+                <span class="truncate text-[13.5px] font-medium text-[var(--ink-primary)]">
                   {{ entry.data.title || '未命名筆記' }}
                 </span>
               </div>
               <span
                 v-if="entry.kind === 'note' && entry.data.editorMode !== 'wysiwyg'"
-                class="shrink-0 rounded px-1.5 py-0.2 text-[10px] font-mono uppercase bg-neutral-200/80 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-400"
+                class="shrink-0 rounded px-1.5 py-0.2 text-[10px] font-mono bg-[var(--surface-subtle)] text-[var(--ink-muted)]"
               >
                 {{ entry.data.editorMode === 'markdown' ? 'MD' : 'HTML' }}
               </span>
@@ -779,17 +780,17 @@ defineExpose({ focusSearch });
 
             <p
               v-if="entry.kind === 'hit'"
-              class="text-xs text-neutral-500 dark:text-neutral-400 line-clamp-1 leading-relaxed [&_mark]:bg-amber-200 [&_mark]:text-neutral-900 [&_mark]:rounded-xs [&_mark]:px-0.5"
+              class="text-xs text-[var(--ink-secondary)] line-clamp-1 leading-relaxed [&_mark]:bg-amber-300/45 dark:[&_mark]:bg-amber-400/30 [&_mark]:text-[var(--ink-primary)] [&_mark]:rounded-xs [&_mark]:px-0.5"
               v-html="sanitizeSnippet(entry.data.snippet) || '（無內容摘要）'"
             />
             <p
               v-else
-              class="text-xs text-neutral-500 dark:text-neutral-400 line-clamp-1 leading-relaxed"
+              class="text-xs text-[var(--ink-secondary)] line-clamp-1 leading-relaxed"
             >
               {{ entry.data.excerpt || '（空白筆記）' }}
             </p>
 
-            <div class="flex items-center justify-between text-[11px] text-neutral-400">
+            <div class="flex items-center justify-between text-[11px] text-[var(--ink-muted)]">
               <span>
                 {{
                   entry.kind === 'note' && uiStore.noteSortField === 'createdAt'

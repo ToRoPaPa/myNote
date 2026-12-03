@@ -29,18 +29,18 @@ const expanded = ref(true);
 <template>
   <div>
     <div
-      class="group flex items-center gap-1 rounded-lg px-2 py-1.5 text-sm cursor-pointer transition"
+      class="group flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-[13px] cursor-pointer transition"
       :style="{ paddingLeft: `${8 + depth * 14}px` }"
       :class="
         selectedId === node.notebook.id
-          ? 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 font-medium'
-          : 'text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800/70'
+          ? 'bg-[var(--surface-active)] text-[var(--ink-primary)] font-medium'
+          : 'text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]'
       "
       @click="emit('select', node.notebook.id)"
     >
       <button
         type="button"
-        class="flex h-4 w-4 shrink-0 items-center justify-center rounded text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200"
+        class="flex h-4 w-4 shrink-0 items-center justify-center rounded text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
         :class="{ 'opacity-0 pointer-events-none': node.children.length === 0 }"
         title="展開／收合子筆記本"
         @click.stop="expanded = !expanded"
@@ -49,17 +49,20 @@ const expanded = ref(true);
         <ChevronRight v-else class="h-3.5 w-3.5" />
       </button>
 
-      <Folder class="h-4 w-4 shrink-0 text-indigo-500/80" />
+      <Folder
+        class="h-4 w-4 shrink-0 transition"
+        :class="selectedId === node.notebook.id ? 'text-[var(--accent)]' : 'text-[var(--ink-muted)]'"
+      />
       <span class="flex-1 truncate">{{ node.notebook.name }}</span>
 
-      <span class="text-[11px] text-neutral-400 tabular-nums shrink-0 group-hover:hidden">
+      <span class="text-[11px] text-[var(--ink-muted)] tabular-nums shrink-0 group-hover:hidden">
         {{ node.notebook.noteCount ?? 0 }}
       </span>
 
       <div class="hidden group-hover:flex items-center gap-0.5 shrink-0">
         <button
           type="button"
-          class="rounded p-0.5 text-neutral-400 hover:text-indigo-600 dark:hover:text-indigo-400"
+          class="rounded p-0.5 text-[var(--ink-muted)] hover:text-[var(--accent)] cursor-pointer"
           title="新增子筆記本"
           @click.stop="emit('createChild', node.notebook.id)"
         >
@@ -67,7 +70,7 @@ const expanded = ref(true);
         </button>
         <button
           type="button"
-          class="rounded p-0.5 text-neutral-400 hover:text-indigo-600 dark:hover:text-indigo-400"
+          class="rounded p-0.5 text-[var(--ink-muted)] hover:text-[var(--accent)] cursor-pointer"
           title="重新命名"
           @click.stop="emit('rename', node.notebook.id, node.notebook.name)"
         >
@@ -75,7 +78,7 @@ const expanded = ref(true);
         </button>
         <button
           type="button"
-          class="rounded p-0.5 text-neutral-400 hover:text-rose-600 dark:hover:text-rose-400"
+          class="rounded p-0.5 text-[var(--ink-muted)] hover:text-rose-500 cursor-pointer"
           title="刪除筆記本"
           @click.stop="emit('remove', node.notebook.id, node.notebook.name)"
         >

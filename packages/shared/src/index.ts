@@ -354,6 +354,21 @@ export interface SyncRunSummary {
   syncedAt: string;
 }
 
+export type SyncProgressPhase =
+  | 'pulling'
+  | 'uploading_attachments'
+  | 'pushing_notes'
+  | 'downloading_attachments'
+  | 'finalizing';
+
+export interface SyncProgressEvent {
+  phase: SyncProgressPhase;
+  completed: number;
+  total: number;
+  percent: number;
+  detail: string | null;
+}
+
 export interface VaultSetupResult {
   recoveryKey: string;
   status: SyncStatus;

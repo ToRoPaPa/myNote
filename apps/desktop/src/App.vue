@@ -324,11 +324,11 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="h-screen w-screen overflow-hidden flex flex-col bg-white dark:bg-neutral-950 text-neutral-900 dark:text-neutral-100">
+  <div class="h-screen w-screen overflow-hidden flex flex-col bg-[var(--surface-editor)] text-[var(--ink-primary)]">
     <!-- Runtime fallback banner if previewed in regular browser instead of Tauri -->
     <div
       v-if="notesStore.runtimeError"
-      class="bg-amber-50 dark:bg-amber-950/60 border-b border-amber-200 dark:border-amber-900 px-4 py-2 text-xs text-amber-800 dark:text-amber-200"
+      class="bg-amber-500/10 border-b border-[var(--border-subtle)] px-4 py-2 text-xs text-amber-700 dark:text-amber-300"
     >
       未連接到 Tauri 本機核心（若於一般瀏覽器開啟請改用 <code class="font-mono">npm run dev:desktop</code>）：{{ notesStore.runtimeError }}
     </div>
@@ -336,7 +336,7 @@ onBeforeUnmount(() => {
     <!-- App Update Banner -->
     <div
       v-if="updaterStore.showBanner && updaterStore.info && !uiStore.appLocked"
-      class="flex items-center justify-between gap-3 bg-indigo-600 text-white px-4 py-1.5 text-xs shrink-0"
+      class="flex items-center justify-between gap-3 bg-[var(--accent)] text-white px-4 py-1.5 text-xs shrink-0"
     >
       <div class="flex items-center gap-2 min-w-0">
         <Sparkles class="h-3.5 w-3.5 shrink-0" />
@@ -356,7 +356,7 @@ onBeforeUnmount(() => {
           v-if="updaterStore.info.canSelfUpdate"
           type="button"
           :disabled="updaterStore.installing"
-          class="inline-flex items-center gap-1 rounded-lg bg-white text-indigo-700 hover:bg-indigo-50 px-2.5 py-1 text-[11px] font-semibold disabled:opacity-70 cursor-pointer"
+          class="inline-flex items-center gap-1 rounded-lg bg-white text-[var(--accent)] hover:bg-white/90 px-2.5 py-1 text-[11px] font-semibold disabled:opacity-70 cursor-pointer"
           @click="updaterStore.installUpdate()"
         >
           <Loader2 v-if="updaterStore.installing" class="h-3 w-3 animate-spin" />
@@ -420,13 +420,13 @@ onBeforeUnmount(() => {
     >
       <div
         v-if="uiStore.toast"
-        class="fixed bottom-5 right-5 z-50 rounded-xl px-4 py-2.5 text-xs font-medium shadow-lg border"
+        class="fixed bottom-5 right-5 z-50 rounded-xl px-4 py-2.5 text-xs font-medium shadow-md border"
         :class="
           uiStore.toast.type === 'error'
-            ? 'bg-rose-600 text-white border-rose-700'
+            ? 'bg-rose-600/95 text-white border-rose-500/40'
             : uiStore.toast.type === 'success'
-              ? 'bg-neutral-900 dark:bg-neutral-100 text-white dark:text-neutral-900 border-neutral-800 dark:border-neutral-200'
-              : 'bg-neutral-800 text-white border-neutral-700'
+              ? 'bg-[var(--surface-elevated)] text-[var(--ink-primary)] border-[var(--border-strong)]'
+              : 'bg-[var(--surface-elevated)] text-[var(--ink-secondary)] border-[var(--border-subtle)]'
         "
       >
         {{ uiStore.toast.message }}

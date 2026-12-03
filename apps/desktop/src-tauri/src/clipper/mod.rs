@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use reqwest::header::{ACCEPT, CONTENT_TYPE, REFERER, USER_AGENT};
+use reqwest::header::{ACCEPT, ACCEPT_LANGUAGE, CONTENT_TYPE, REFERER, USER_AGENT};
 use reqwest::redirect::Policy;
 use url::Url;
 
@@ -12,6 +12,45 @@ const MAX_HTML_BYTES: usize = 5 * 1024 * 1024;
 const MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024;
 const DESKTOP_UA: &str =
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+const ANTIBOT_CHALLENGE_MSG: &str =
+    "此網站啟用了防機器人驗證（如 AWS WAF / Cloudflare），無法透過背景直接擷取。請先用瀏覽器開啟該網頁，直接複製貼上內容，或於瀏覽器另存為 HTML／PDF 後使用「匯入」功能。";
+
+pub fn detect_antibot_challenge(
+    status: u16,
+    waf_header: Option<&str>,
+    cf_mitigated: Option<&str>,
+    html: &str,
+) -> bool {
+    if waf_header.map(str::trim).filter(|v| !v.is_empty()).is_some() {
+        return true;
+    }
+    if cf_mitigated
+        .map(|v| v.to_ascii_lowercase().contains("challenge"))
+        .unwrap_or(false)
+    {
+        return true;
+    }
+
+    let lower_html = html.to_ascii_lowercase();
+    if status == 202
+        && (lower_html.contains("awswaf")
+            || lower_html.contains("challenge")
+            || lower_html.contains("not a robot"))
+    {
+        return true;
+    }
+
+    [
+        "token.awswaf.com",
+        "awswafintegration",
+        "window.gokuprops",
+        "cf-browser-verification",
+        "cdn-cgi/challenge-platform",
+        "verify that you're not a robot",
+    ]
+    .iter()
+    .any(|marker| lower_html.contains(marker))
+}
 
 /// Validates that a URL uses `http` or `https` and parses cleanly.
 pub fn validate_http_url(raw: &str) -> Result<Url, AppError> {
@@ -54,16 +93,23 @@ pub async fn fetch_web_page(raw_url: &str) -> Result<FetchedWebPage, AppError> {
             ACCEPT,
             "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
         )
+        .header(ACCEPT_LANGUAGE, "zh-TW,zh;q=0.9,en-US;q=0.8,en;q=0.7")
         .send()
         .await
         .map_err(|e| AppError::Internal(format!("Failed to fetch web page: {e}")))?;
 
-    if !resp.status().is_success() {
-        return Err(AppError::Internal(format!(
-            "Remote server returned HTTP {}",
-            resp.status()
-        )));
-    }
+    let status = resp.status();
+    let status_code = status.as_u16();
+    let waf_header = resp
+        .headers()
+        .get("x-amzn-waf-action")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    let cf_mitigated = resp
+        .headers()
+        .get("cf-mitigated")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
 
     let final_url = resp.url().to_string();
     let content_type = resp
@@ -84,6 +130,21 @@ pub async fn fetch_web_page(raw_url: &str) -> Result<FetchedWebPage, AppError> {
     }
 
     let html = String::from_utf8_lossy(&bytes).into_owned();
+    if detect_antibot_challenge(
+        status_code,
+        waf_header.as_deref(),
+        cf_mitigated.as_deref(),
+        &html,
+    ) {
+        return Err(AppError::InvalidInput(ANTIBOT_CHALLENGE_MSG.into()));
+    }
+
+    if !status.is_success() {
+        return Err(AppError::Internal(format!(
+            "Remote server returned HTTP {status}"
+        )));
+    }
+
     Ok(FetchedWebPage {
         final_url,
         html,
@@ -173,5 +234,33 @@ mod tests {
         assert!(validate_http_url("file:///etc/passwd").is_err());
         assert!(validate_http_url("javascript:alert(1)").is_err());
         assert!(validate_http_url("   ").is_err());
+    }
+
+    #[test]
+    fn detect_antibot_challenge_catches_aws_waf_and_cloudflare() {
+        assert!(detect_antibot_challenge(
+            202,
+            Some("challenge"),
+            None,
+            "<html><script>window.gokuProps={}</script></html>"
+        ));
+        assert!(detect_antibot_challenge(
+            202,
+            None,
+            None,
+            "<html><script src=\"https://test.token.awswaf.com/challenge.js\"></script></html>"
+        ));
+        assert!(detect_antibot_challenge(
+            403,
+            None,
+            Some("challenge"),
+            "<html>Just a moment...</html>"
+        ));
+        assert!(!detect_antibot_challenge(
+            200,
+            None,
+            None,
+            "<html><body><article><h1>Hello</h1><p>Normal article content.</p></article></body></html>"
+        ));
     }
 }
