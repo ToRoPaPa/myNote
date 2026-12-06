@@ -12,6 +12,7 @@ import {
   Pin,
   RotateCcw,
   Search,
+  Sparkles,
   Tag,
   Trash2,
   X,
@@ -20,10 +21,12 @@ import type { NoteListItem, SearchHit } from '@mynote/shared';
 import { useNotesStore } from '@/stores/notes';
 import { useUiStore, type NoteSortField } from '@/stores/ui';
 import { formatRelativeTimeZh, sanitizeSnippet } from '@/utils/content';
+import type { AiShareScope } from '@/utils/aiExport';
 import MergeNotesModal from './MergeNotesModal.vue';
 
 const emit = defineEmits<{
   requestBatchDeletePermanent: [ids: string[], onDone: () => void];
+  requestShareAi: [scope: AiShareScope];
 }>();
 
 const ITEM_HEIGHT = 88;
@@ -371,6 +374,51 @@ function openMergeNotes() {
   mergeNotes.value = selected;
 }
 
+function openShareCurrentListForAi() {
+  if (notesStore.isTrashView || rows.value.length === 0) return;
+  if (isSearchActive.value) {
+    emit('requestShareAi', {
+      kind: 'selection',
+      noteIds: rows.value.map((r) => r.id),
+      label: `搜尋「${notesStore.searchQuery.trim()}」`,
+    });
+    return;
+  }
+  if (notesStore.activeView.kind === 'notebook') {
+    emit('requestShareAi', {
+      kind: 'notebook',
+      notebookId: notesStore.activeView.id,
+      name: notesStore.activeViewTitle,
+    });
+    return;
+  }
+  if (notesStore.activeView.kind === 'tag') {
+    emit('requestShareAi', {
+      kind: 'tag',
+      tagId: notesStore.activeView.id,
+      name: notesStore.activeViewTitle.replace(/^#/, ''),
+    });
+    return;
+  }
+  emit('requestShareAi', {
+    kind: 'selection',
+    noteIds: rows.value.map((r) => r.id),
+    label: notesStore.activeViewTitle,
+  });
+}
+
+function openShareSelectedForAi() {
+  const orderedSelectedIds = rows.value
+    .filter((entry) => selectedIds.value.has(entry.id))
+    .map((entry) => entry.id);
+  if (orderedSelectedIds.length === 0 || batchBusy.value) return;
+  emit('requestShareAi', {
+    kind: 'selection',
+    noteIds: orderedSelectedIds,
+    label: `已選 ${orderedSelectedIds.length} 篇筆記`,
+  });
+}
+
 async function handleMergeNotes(ids: string[], keepOriginals: boolean) {
   if (batchBusy.value) return;
   batchBusy.value = true;
@@ -586,6 +634,16 @@ defineExpose({ focusSearch });
           </div>
 
           <button
+            v-if="!notesStore.isTrashView && rows.length > 0"
+            type="button"
+            class="rounded-md p-1 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--accent)] transition cursor-pointer"
+            title="將目前列表給 AI 閱讀"
+            @click="openShareCurrentListForAi()"
+          >
+            <Sparkles class="h-3.5 w-3.5" />
+          </button>
+
+          <button
             v-if="rows.length > 0"
             type="button"
             class="rounded-md p-1 transition cursor-pointer"
@@ -726,6 +784,16 @@ defineExpose({ focusSearch });
         >
           <GitMerge class="h-3 w-3" aria-hidden="true" />
           <span>合併</span>
+        </button>
+
+        <button
+          type="button"
+          :disabled="selectedCount === 0 || batchBusy"
+          class="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-elevated)] hover:bg-[var(--surface-hover)] px-2 py-1 text-[11px] font-medium text-[var(--ink-primary)] disabled:opacity-40 cursor-pointer"
+          @click="openShareSelectedForAi()"
+        >
+          <Sparkles class="h-3 w-3 text-[var(--accent)]" aria-hidden="true" />
+          <span>給 AI</span>
         </button>
 
         <!-- Batch Trash -->

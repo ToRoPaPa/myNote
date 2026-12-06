@@ -34,6 +34,8 @@ const emit = defineEmits<{
   deleteNotebook: [id: string, name: string];
   newTag: [];
   deleteTag: [id: string, name: string];
+  shareNotebookAi: [id: string, name: string];
+  shareTagAi: [id: string, name: string];
   openWebClipper: [];
   openImport: [];
 }>();
@@ -303,6 +305,7 @@ async function handleCleanupOrphans() {
             @create-child="emit('newNotebook', $event)"
             @rename="(id, name) => emit('renameNotebook', id, name)"
             @remove="(id, name) => emit('deleteNotebook', id, name)"
+            @share-ai="(id, name) => emit('shareNotebookAi', id, name)"
           />
         </div>
       </div>
@@ -348,17 +351,27 @@ async function handleCleanupOrphans() {
               "
             />
             <span class="flex-1 truncate">{{ tag.name }}</span>
-            <span class="text-[11px] text-[var(--ink-muted)] tabular-nums">
+            <span class="text-[11px] text-[var(--ink-muted)] tabular-nums group-hover:hidden">
               {{ tag.noteCount ?? 0 }}
             </span>
-            <button
-              type="button"
-              class="hidden group-hover:inline-flex rounded p-0.5 text-[var(--ink-muted)] hover:text-rose-500 cursor-pointer"
-              title="刪除標籤"
-              @click.stop="emit('deleteTag', tag.id, tag.name)"
-            >
-              <Trash2 class="h-3 w-3" />
-            </button>
+            <div class="hidden group-hover:flex items-center gap-0.5 shrink-0">
+              <button
+                type="button"
+                class="rounded p-0.5 text-[var(--ink-muted)] hover:text-[var(--accent)] cursor-pointer"
+                title="給 AI 閱讀此標籤文章"
+                @click.stop="emit('shareTagAi', tag.id, tag.name)"
+              >
+                <Sparkles class="h-3 w-3" />
+              </button>
+              <button
+                type="button"
+                class="rounded p-0.5 text-[var(--ink-muted)] hover:text-rose-500 cursor-pointer"
+                title="刪除標籤"
+                @click.stop="emit('deleteTag', tag.id, tag.name)"
+              >
+                <Trash2 class="h-3 w-3" />
+              </button>
+            </div>
           </div>
         </div>
       </div>

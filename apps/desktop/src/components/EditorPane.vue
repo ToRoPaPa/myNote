@@ -35,6 +35,7 @@ import {
   Printer,
   RotateCcw,
   Search,
+  Sparkles,
   Trash2,
   X,
 } from 'lucide-vue-next';
@@ -54,6 +55,7 @@ import {
   type HeadingOutlineItem,
 } from '@/utils/editorTools';
 import { exportNoteToFile, exportNoteToPdf } from '@/utils/io';
+import type { AiShareScope } from '@/utils/aiExport';
 import { clipboardFilename } from '@/utils/clipboard';
 import WysiwygEditor from './WysiwygEditor.vue';
 import RevisionModal from './RevisionModal.vue';
@@ -66,6 +68,7 @@ const SourceEditor = defineAsyncComponent(() => import('./SourceEditor.vue'));
 const emit = defineEmits<{
   requestDeletePermanent: [id: string, title: string];
   requestLink: [initialHref: string, apply: (href: string) => void];
+  requestShareAi: [scope: AiShareScope];
 }>();
 
 const notesStore = useNotesStore();
@@ -410,6 +413,15 @@ function onSourceChange(val: string) {
   const nextHtml =
     currentMode.value === 'markdown' ? markdownToHtml(val) : sanitizeHtml(val);
   notesStore.updateActiveNoteDraft({ contentHtml: nextHtml });
+}
+
+function shareActiveNoteForAi() {
+  if (!notesStore.activeNote) return;
+  emit('requestShareAi', {
+    kind: 'note',
+    noteId: notesStore.activeNote.id,
+    title: notesStore.activeNote.title || '未命名筆記',
+  });
 }
 
 function onWysiwygChange(html: string) {
@@ -892,8 +904,32 @@ async function openSourceUrl(url: string) {
               <Printer class="h-3.5 w-3.5 text-[var(--ink-muted)]" />
               <span>{{ selectedPdf ? '另存 PDF 原檔' : '匯出為 PDF (.pdf)' }}</span>
             </button>
+
+            <div class="my-1 border-t border-[var(--border-subtle)]" />
+
+            <button
+              type="button"
+              class="w-full flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] cursor-pointer"
+              @click="
+                exportMenuOpen = false;
+                shareActiveNoteForAi();
+              "
+            >
+              <Sparkles class="h-3.5 w-3.5 text-[var(--accent)]" />
+              <span>給 AI 閱讀（複製 / 知識檔）</span>
+            </button>
           </div>
         </div>
+
+        <!-- Share for AI -->
+        <button
+          type="button"
+          class="rounded-lg p-1.5 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--accent)] transition cursor-pointer"
+          title="給 AI 閱讀（ChatGPT / Gemini / Claude）"
+          @click="shareActiveNoteForAi()"
+        >
+          <Sparkles class="h-4 w-4" />
+        </button>
 
         <!-- Move to Trash -->
         <button

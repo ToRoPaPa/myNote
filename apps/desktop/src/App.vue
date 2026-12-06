@@ -15,6 +15,8 @@ import WebClipperModal from '@/components/WebClipperModal.vue';
 import SyncSettingsModal from '@/components/SyncSettingsModal.vue';
 import AppSettingsModal from '@/components/AppSettingsModal.vue';
 import AppLockOverlay from '@/components/AppLockOverlay.vue';
+import ShareForAiModal from '@/components/ShareForAiModal.vue';
+import type { AiShareScope } from '@/utils/aiExport';
 import type { ClipMode } from '@/utils/webclipper';
 
 const notesStore = useNotesStore();
@@ -29,6 +31,7 @@ const clipperOpen = ref(false);
 const clipperBusy = ref(false);
 const clipperError = ref<string | null>(null);
 const importModalOpen = ref(false);
+const aiShareScope = ref<AiShareScope | null>(null);
 
 const modalOpen = ref(false);
 const modalConfig = ref<ModalConfig | null>(null);
@@ -414,18 +417,22 @@ onBeforeUnmount(() => {
         @delete-tag="handleDeleteTag"
         @open-web-clipper="openWebClipper"
         @open-import="importModalOpen = true"
+        @share-notebook-ai="(id, name) => (aiShareScope = { kind: 'notebook', notebookId: id, name })"
+        @share-tag-ai="(id, name) => (aiShareScope = { kind: 'tag', tagId: id, name })"
       />
 
       <NoteList
         v-show="!uiStore.noteListCollapsed"
         ref="noteListRef"
         @request-batch-delete-permanent="handleBatchDeletePermanent"
+        @request-share-ai="(scope) => (aiShareScope = scope)"
       />
 
       <EditorPane
         ref="editorPaneRef"
         @request-delete-permanent="handleDeletePermanent"
         @request-link="handleRequestLink"
+        @request-share-ai="(scope) => (aiShareScope = scope)"
       />
     </div>
 
@@ -469,6 +476,11 @@ onBeforeUnmount(() => {
     <SyncSettingsModal />
     <AppSettingsModal />
     <ImportModal :open="importModalOpen" @close="importModalOpen = false" />
+    <ShareForAiModal
+      v-if="aiShareScope"
+      :scope="aiShareScope"
+      @close="aiShareScope = null"
+    />
     <AppLockOverlay />
   </div>
 </template>
