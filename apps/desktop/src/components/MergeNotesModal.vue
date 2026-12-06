@@ -10,11 +10,12 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   close: [];
-  merge: [ids: string[]];
+  merge: [ids: string[], keepOriginals: boolean];
 }>();
 
 const dialog = ref<HTMLDialogElement | null>(null);
 const ordered = ref([...props.notes]);
+const keepOriginals = ref(true);
 
 onMounted(() => dialog.value?.showModal());
 
@@ -36,7 +37,7 @@ function moveNote(index: number, direction: -1 | 1) {
   >
     <h2 id="merge-notes-title" class="text-base font-semibold">合併筆記</h2>
     <p class="mt-1 text-xs text-[var(--ink-muted)]">
-      從上到下合併成一篇新筆記，放在第一篇的筆記本。原筆記會保留。
+      從上到下合併成一篇新筆記，放在第一篇的筆記本。
     </p>
 
     <ol class="my-4 max-h-64 divide-y divide-[var(--border-subtle)] overflow-y-auto rounded-xl border border-[var(--border-subtle)]">
@@ -70,6 +71,21 @@ function moveNote(index: number, direction: -1 | 1) {
       </li>
     </ol>
 
+    <label class="mb-4 flex cursor-pointer items-start gap-2 text-sm">
+      <input
+        v-model="keepOriginals"
+        type="checkbox"
+        :disabled="busy"
+        class="mt-0.5 h-4 w-4 shrink-0 accent-[var(--accent)]"
+      />
+      <span>
+        保留原筆記
+        <span class="mt-0.5 block text-xs text-[var(--ink-muted)]">
+          取消勾選後，原筆記會在合併成功時移到垃圾桶，之後可還原。
+        </span>
+      </span>
+    </label>
+
     <p v-if="error" role="alert" class="mb-3 text-xs text-rose-600 dark:text-rose-400">{{ error }}</p>
 
     <div class="flex justify-end gap-2">
@@ -85,7 +101,7 @@ function moveNote(index: number, direction: -1 | 1) {
         type="button"
         class="rounded-xl bg-[var(--accent)] px-4 py-1.5 text-sm font-medium text-white hover:bg-[var(--accent-hover)] disabled:opacity-50"
         :disabled="busy"
-        @click="emit('merge', ordered.map((note) => note.id))"
+        @click="emit('merge', ordered.map((note) => note.id), keepOriginals)"
       >
         {{ busy ? '合併中…' : '合併為新筆記' }}
       </button>

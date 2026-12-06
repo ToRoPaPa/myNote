@@ -371,15 +371,20 @@ function openMergeNotes() {
   mergeNotes.value = selected;
 }
 
-async function handleMergeNotes(ids: string[]) {
+async function handleMergeNotes(ids: string[], keepOriginals: boolean) {
   if (batchBusy.value) return;
   batchBusy.value = true;
   mergeError.value = null;
   try {
-    await notesStore.batchMergeNotes(ids);
+    await notesStore.batchMergeNotes(ids, keepOriginals);
     mergeNotes.value = null;
     exitMultiSelect();
-    uiStore.showToast(`已合併 ${ids.length} 篇筆記`, 'success');
+    uiStore.showToast(
+      keepOriginals
+        ? `已合併 ${ids.length} 篇筆記`
+        : `已合併 ${ids.length} 篇筆記，原筆記已移到垃圾桶`,
+      'success',
+    );
   } catch (err) {
     mergeError.value = err instanceof Error ? err.message : String(err);
   } finally {

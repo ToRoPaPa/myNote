@@ -30,6 +30,7 @@ export const useSyncStore = defineStore('sync', () => {
 
   let unlisten: UnlistenFn | null = null;
   let unlistenProgress: UnlistenFn | null = null;
+  let unlistenFailed: UnlistenFn | null = null;
 
   async function refreshStatus() {
     try {
@@ -44,6 +45,11 @@ export const useSyncStore = defineStore('sync', () => {
     if (!unlistenProgress) {
       try {
         unlistenProgress = await listen<SyncProgressEvent>('sync-progress', (event) => {
+          if (event.payload.phase === 'finalizing') {
+            progress.value = null;
+            status.value = { ...status.value, syncing: false };
+            return;
+          }
           progress.value = event.payload;
           status.value = { ...status.value, syncing: true };
         });
@@ -56,6 +62,7 @@ export const useSyncStore = defineStore('sync', () => {
         unlisten = await listen<SyncRunSummary>('sync-updated', async (event) => {
           lastSummary.value = event.payload;
           progress.value = null;
+          status.value = { ...status.value, syncing: false };
           await refreshStatus();
           const notesStore = useNotesStore();
           const uiStore = useUiStore();
@@ -78,6 +85,17 @@ export const useSyncStore = defineStore('sync', () => {
         // Running outside Tauri event system (e.g. unit test / browser)
       }
     }
+    if (!unlistenFailed) {
+      try {
+        unlistenFailed = await listen<string>('sync-failed', async () => {
+          progress.value = null;
+          status.value = { ...status.value, syncing: false };
+          await refreshStatus();
+        });
+      } catch {
+        // Running outside Tauri event system
+      }
+    }
   }
 
   function cleanup() {
@@ -88,6 +106,10 @@ export const useSyncStore = defineStore('sync', () => {
     if (unlistenProgress) {
       unlistenProgress();
       unlistenProgress = null;
+    }
+    if (unlistenFailed) {
+      unlistenFailed();
+      unlistenFailed = null;
     }
   }
 

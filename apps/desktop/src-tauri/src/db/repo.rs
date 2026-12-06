@@ -578,6 +578,7 @@ impl Database {
         &mut self,
         note_ids: &[String],
         attachments_dir: &Path,
+        keep_originals: bool,
     ) -> Result<Note, AppError> {
         let unique: HashSet<_> = note_ids.iter().collect();
         if note_ids.len() < 2 || unique.len() != note_ids.len() {
@@ -647,6 +648,12 @@ impl Database {
                 att.size_bytes,
                 &attachments_dir.join(&hash).to_string_lossy(),
             )?;
+        }
+        if !keep_originals {
+            let trashed_at = now_iso();
+            for note_id in note_ids {
+                Self::trash_note_at(&tx, note_id, &trashed_at)?;
+            }
         }
         tx.commit()?;
         self.get_note(&id)
@@ -750,8 +757,11 @@ impl Database {
     }
 
     pub fn trash_note(&mut self, id: &str) -> Result<(), AppError> {
-        let now = now_iso();
-        let affected = self.conn.execute(
+        Self::trash_note_at(&self.conn, id, &now_iso())
+    }
+
+    fn trash_note_at(conn: &rusqlite::Connection, id: &str, now: &str) -> Result<(), AppError> {
+        let affected = conn.execute(
             "UPDATE notes
              SET is_trashed = 1, trashed_at = ?2, updated_at = ?2, version = version + 1, dirty = 1
              WHERE id = ?1 AND deleted_at IS NULL",
@@ -1348,11 +1358,11 @@ mod tests {
         .unwrap();
         let order = [second.id.clone(), first.id.clone()];
 
-        assert!(db.merge_notes(&order, dir.path()).is_err());
+        assert!(db.merge_notes(&order, dir.path(), true).is_err());
         assert_eq!(db.list_notes(NoteFilter::default()).unwrap().len(), 2);
         std::fs::write(&path, data).unwrap();
 
-        let merged = db.merge_notes(&order, dir.path()).unwrap();
+        let merged = db.merge_notes(&order, dir.path(), true).unwrap();
         assert_eq!(merged.title, "第二篇 <摘要>（合併）");
         assert_eq!(merged.notebook_id, Some(notebook.id));
         assert_eq!(merged.tags[0].id, tag.id);
@@ -1371,6 +1381,52 @@ mod tests {
             .any(|hit| hit.note_id == merged.id));
         assert_eq!(db.get_note(&first.id).unwrap(), first);
         assert_eq!(db.get_note(&second.id).unwrap(), second);
+    }
+
+    #[test]
+    fn merge_notes_can_trash_originals_atomically_and_leave_them_restorable() {
+        let mut db = Database::open_in_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let first = db.create_note(CreateNoteInput::default()).unwrap();
+        let second = db
+            .create_note(CreateNoteInput {
+                title: Some("original second".into()),
+                content_plain: Some("original content".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        let order = [first.id.clone(), second.id.clone()];
+        db.conn
+            .execute_batch(
+                "CREATE TRIGGER reject_second_trash BEFORE UPDATE OF is_trashed ON notes
+             WHEN OLD.title = 'original second' AND NEW.is_trashed = 1
+             BEGIN SELECT RAISE(ABORT, 'test failure'); END;",
+            )
+            .unwrap();
+
+        assert!(db.merge_notes(&order, dir.path(), false).is_err());
+        assert_eq!(db.list_notes(NoteFilter::default()).unwrap().len(), 2);
+        assert_eq!(db.get_note(&first.id).unwrap(), first);
+        assert_eq!(db.get_note(&second.id).unwrap(), second);
+        db.conn
+            .execute_batch("DROP TRIGGER reject_second_trash")
+            .unwrap();
+
+        let merged = db.merge_notes(&order, dir.path(), false).unwrap();
+        let active = db.list_notes(NoteFilter::default()).unwrap();
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].id, merged.id);
+        for id in &order {
+            let original = db.get_note(id).unwrap();
+            assert!(original.is_trashed);
+            assert!(original.trashed_at.is_some());
+            assert_eq!(original.version, 2);
+            db.restore_note(id).unwrap();
+        }
+        assert_eq!(
+            db.get_note(&second.id).unwrap().content_plain,
+            second.content_plain
+        );
     }
 
     #[test]

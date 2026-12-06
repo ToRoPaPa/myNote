@@ -10,7 +10,7 @@ pub mod security;
 pub mod sync;
 pub mod updater;
 
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -71,6 +71,7 @@ fn show_main_window(app: &tauri::AppHandle) {
         let _ = win.unminimize();
         let _ = win.show();
         let _ = win.set_focus();
+        let _ = app.emit("window-visibility", true);
     }
 }
 
@@ -80,6 +81,7 @@ fn toggle_main_window(app: &tauri::AppHandle) {
         let minimized = win.is_minimized().unwrap_or(false);
         if visible && !minimized {
             let _ = win.hide();
+            let _ = app.emit("window-visibility", false);
         } else {
             show_main_window(app);
         }
@@ -312,17 +314,26 @@ fn spawn_background_sync(app_handle: tauri::AppHandle) {
                 continue;
             }
 
+            let emitted_progress = Arc::new(AtomicBool::new(false));
+            let emitted_progress_flag = emitted_progress.clone();
             let app_for_progress = app_handle.clone();
             let cb: sync::SyncProgressCallback = Arc::new(move |ev| {
+                emitted_progress_flag.store(true, Ordering::SeqCst);
                 let _ = app_for_progress.emit("sync-progress", &ev);
             });
-            if let Ok(summary) = sync::run_sync_once_with_progress(&state, Some(cb)).await {
-                if summary.pushed > 0
-                    || summary.pulled > 0
-                    || summary.conflicts > 0
-                    || summary.downloaded_attachments > 0
-                {
-                    let _ = app_handle.emit("sync-updated", &summary);
+            match sync::run_background_sync_once(&state, Some(cb)).await {
+                Ok(summary) => {
+                    if emitted_progress.load(Ordering::SeqCst)
+                        || summary.pushed > 0
+                        || summary.pulled > 0
+                        || summary.conflicts > 0
+                        || summary.downloaded_attachments > 0
+                    {
+                        let _ = app_handle.emit("sync-updated", &summary);
+                    }
+                }
+                Err(err) => {
+                    let _ = app_handle.emit("sync-failed", err.to_string());
                 }
             }
         }
@@ -365,6 +376,7 @@ pub fn run() {
                     if !quitting && tray_ready && close_to_tray {
                         api.prevent_close();
                         let _ = window.hide();
+                        let _ = window.app_handle().emit("window-visibility", false);
                     }
                 }
             }

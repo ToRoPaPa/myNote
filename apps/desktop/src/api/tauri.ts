@@ -76,8 +76,8 @@ export function createNote(input: CreateNoteInput = {}): Promise<Note> {
   return invokeCmd('create_note', { input });
 }
 
-export function mergeNotes(noteIds: string[]): Promise<Note> {
-  return invokeCmd('merge_notes', { noteIds });
+export function mergeNotes(noteIds: string[], keepOriginals: boolean): Promise<Note> {
+  return invokeCmd('merge_notes', { noteIds, keepOriginals });
 }
 
 export function updateNote(input: UpdateNoteInput): Promise<Note> {

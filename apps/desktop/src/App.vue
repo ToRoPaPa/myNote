@@ -268,6 +268,14 @@ function handleBeforeUnload() {
   void notesStore.flushPendingSave();
 }
 
+function setWindowHiddenClass(hidden: boolean) {
+  document.documentElement.classList.toggle('window-hidden', hidden);
+}
+
+function handleVisibilityChange() {
+  setWindowHiddenClass(document.hidden);
+}
+
 onMounted(async () => {
   uiStore.initThemeListener();
   await uiStore.loadPreferences();
@@ -275,10 +283,12 @@ onMounted(async () => {
   void syncStore.init();
   void updaterStore.init();
 
+  handleVisibilityChange();
   window.addEventListener('keydown', handleKeydown);
   window.addEventListener('mousemove', markActivity, { passive: true });
   window.addEventListener('mousedown', markActivity, { passive: true });
   window.addEventListener('beforeunload', handleBeforeUnload);
+  document.addEventListener('visibilitychange', handleVisibilityChange);
 
   idleTimer = setInterval(() => {
     const mins = uiStore.preferences.appLockIdleMinutes;
@@ -306,6 +316,11 @@ onMounted(async () => {
         void syncStore.refreshStatus();
       }),
     );
+    unlistenFns.push(
+      await listen<boolean>('window-visibility', (event) => {
+        setWindowHiddenClass(!event.payload);
+      }),
+    );
   } catch {
     // Ignore outside Tauri runtime
   }
@@ -316,6 +331,8 @@ onBeforeUnmount(() => {
   window.removeEventListener('mousemove', markActivity);
   window.removeEventListener('mousedown', markActivity);
   window.removeEventListener('beforeunload', handleBeforeUnload);
+  document.removeEventListener('visibilitychange', handleVisibilityChange);
+  setWindowHiddenClass(false);
   if (idleTimer) clearInterval(idleTimer);
   for (const fn of unlistenFns) fn();
   syncStore.cleanup();

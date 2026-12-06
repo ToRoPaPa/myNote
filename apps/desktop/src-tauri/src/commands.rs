@@ -148,11 +148,19 @@ pub fn create_notebook(
 }
 
 #[tauri::command]
-pub async fn merge_notes(state: State<'_, AppState>, note_ids: Vec<String>) -> Result<Note, AppError> {
+pub async fn merge_notes(
+    state: State<'_, AppState>,
+    note_ids: Vec<String>,
+    keep_originals: Option<bool>,
+) -> Result<Note, AppError> {
     for id in &note_ids {
         sync::download_note_attachments(&state, id).await?;
     }
-    let note = lock_db(&state)?.merge_notes(&note_ids, &state.attachments_dir)?;
+    let note = lock_db(&state)?.merge_notes(
+        &note_ids,
+        &state.attachments_dir,
+        keep_originals.unwrap_or(true),
+    )?;
     state.trigger_sync_soon();
     Ok(note)
 }

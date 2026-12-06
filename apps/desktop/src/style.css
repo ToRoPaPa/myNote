@@ -494,3 +494,11 @@ select option {
     margin: 6pt 0;
   }
 }
+
+/* Pause animations/transitions when hidden or minimized to tray to eliminate idle Wayland/WebKit repaints */
+.window-hidden *,
+.window-hidden *::before,
+.window-hidden *::after {
+  animation-play-state: paused !important;
+  transition: none !important;
+}

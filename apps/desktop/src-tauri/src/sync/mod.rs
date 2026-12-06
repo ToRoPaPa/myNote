@@ -1740,12 +1740,27 @@ fn emit_progress(
 }
 
 pub async fn run_sync_once(state: &AppState) -> Result<SyncRunSummary, AppError> {
-    run_sync_once_with_progress(state, None).await
+    run_sync_once_internal(state, None, false).await
 }
 
 pub async fn run_sync_once_with_progress(
     state: &AppState,
     on_progress: Option<SyncProgressCallback>,
+) -> Result<SyncRunSummary, AppError> {
+    run_sync_once_internal(state, on_progress, true).await
+}
+
+pub async fn run_background_sync_once(
+    state: &AppState,
+    on_progress: Option<SyncProgressCallback>,
+) -> Result<SyncRunSummary, AppError> {
+    run_sync_once_internal(state, on_progress, false).await
+}
+
+async fn run_sync_once_internal(
+    state: &AppState,
+    on_progress: Option<SyncProgressCallback>,
+    emit_idle_progress: bool,
 ) -> Result<SyncRunSummary, AppError> {
     let _sync_mutex = state.sync_lock.lock().await;
     state.is_syncing.store(true, Ordering::SeqCst);
@@ -1753,7 +1768,7 @@ pub async fn run_sync_once_with_progress(
         flag: &state.is_syncing,
     };
 
-    let res = run_sync_inner(state, &on_progress).await;
+    let res = run_sync_inner(state, &on_progress, emit_idle_progress).await;
     if let Err(ref err) = res {
         if let Ok(mut db) = state.db.lock() {
             let _ = db.set_sync_state(KEY_LAST_ERROR, &err.to_string());
@@ -2186,16 +2201,19 @@ async fn run_google_drive_sync(
     state: &AppState,
     sess: &VaultSession,
     on_progress: &Option<SyncProgressCallback>,
+    emit_idle_progress: bool,
 ) -> Result<SyncRunSummary, AppError> {
     let client = GoogleDriveClient::new()?;
-    emit_progress(
-        on_progress,
-        "pulling",
-        0,
-        0,
-        2,
-        Some("檢查雲端變更中…".into()),
-    );
+    if emit_idle_progress {
+        emit_progress(
+            on_progress,
+            "pulling",
+            0,
+            0,
+            2,
+            Some("檢查雲端變更中…".into()),
+        );
+    }
 
     // Phase A: Pull unseen remote delta files (using Drive changes cursor, fallback to full listing)
     let (existing_page_token, mut applied_files) = {
@@ -2442,14 +2460,21 @@ async fn run_google_drive_sync(
         db.set_sync_state(KEY_LAST_SYNC_AT, &synced_at)?;
         db.delete_sync_state(KEY_LAST_ERROR)?;
     }
-    emit_progress(
-        on_progress,
-        "finalizing",
-        1,
-        1,
-        100,
-        Some("同步完成".into()),
-    );
+    if emit_idle_progress
+        || pulled > 0
+        || uploaded_attachments > 0
+        || pushed > 0
+        || downloaded_attachments > 0
+    {
+        emit_progress(
+            on_progress,
+            "finalizing",
+            1,
+            1,
+            100,
+            Some("同步完成".into()),
+        );
+    }
 
     Ok(SyncRunSummary {
         pushed,
@@ -2464,33 +2489,38 @@ async fn run_google_drive_sync(
 async fn run_sync_inner(
     state: &AppState,
     on_progress: &Option<SyncProgressCallback>,
+    emit_idle_progress: bool,
 ) -> Result<SyncRunSummary, AppError> {
     let sess = current_session(state)?;
     if sess.provider == SyncProvider::GoogleDrive {
-        return run_google_drive_sync(state, &sess, on_progress).await;
+        return run_google_drive_sync(state, &sess, on_progress, emit_idle_progress).await;
     }
 
     let client = SyncHttpClient::new()?;
-    emit_progress(
-        on_progress,
-        "uploading_attachments",
-        0,
-        0,
-        15,
-        Some("上傳待同步附件中…".into()),
-    );
+    if emit_idle_progress {
+        emit_progress(
+            on_progress,
+            "uploading_attachments",
+            0,
+            0,
+            15,
+            Some("上傳待同步附件中…".into()),
+        );
+    }
 
     // Phase A: Upload pending local attachment blobs
     let mut uploaded_attachments = upload_pending_attachments(state, &client).await?;
 
-    emit_progress(
-        on_progress,
-        "pushing_notes",
-        0,
-        0,
-        50,
-        Some("上傳筆記與分類資料中…".into()),
-    );
+    if emit_idle_progress || uploaded_attachments > 0 {
+        emit_progress(
+            on_progress,
+            "pushing_notes",
+            0,
+            0,
+            50,
+            Some("上傳筆記與分類資料中…".into()),
+        );
+    }
 
     // Phase B: Push dirty local records (auto-recovers once if local server_version is stale)
     let mut pushed = 0usize;
@@ -2599,14 +2629,16 @@ async fn run_sync_inner(
         break;
     }
 
-    emit_progress(
-        on_progress,
-        "pulling",
-        0,
-        0,
-        80,
-        Some("拉取雲端變更中…".into()),
-    );
+    if emit_idle_progress || uploaded_attachments > 0 || pushed > 0 {
+        emit_progress(
+            on_progress,
+            "pulling",
+            0,
+            0,
+            80,
+            Some("拉取雲端變更中…".into()),
+        );
+    }
 
     // Phase C: Paginated Pull from last_server_seq
     let mut cursor: i64 = {
@@ -2705,14 +2737,21 @@ async fn run_sync_inner(
         db.set_sync_state(KEY_LAST_SYNC_AT, &synced_at)?;
         db.delete_sync_state(KEY_LAST_ERROR)?;
     }
-    emit_progress(
-        on_progress,
-        "finalizing",
-        1,
-        1,
-        100,
-        Some("同步完成".into()),
-    );
+    if emit_idle_progress
+        || uploaded_attachments > 0
+        || pushed > 0
+        || pulled > 0
+        || downloaded_attachments > 0
+    {
+        emit_progress(
+            on_progress,
+            "finalizing",
+            1,
+            1,
+            100,
+            Some("同步完成".into()),
+        );
+    }
 
     Ok(SyncRunSummary {
         pushed,

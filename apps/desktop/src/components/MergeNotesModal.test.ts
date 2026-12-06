@@ -3,7 +3,7 @@ import { createApp, h, nextTick } from 'vue';
 import { expect, it, vi } from 'vitest';
 import MergeNotesModal from './MergeNotesModal.vue';
 
-it('submits the order shown after moving notes up and down', async () => {
+it.each([true, false])('submits the displayed order with keep originals set to %s', async (keepOriginals) => {
   const onMerge = vi.fn();
   const notes = [
     { id: 'a', title: '甲' },
@@ -11,6 +11,7 @@ it('submits the order shown after moving notes up and down', async () => {
     { id: 'c', title: '丙' },
   ];
   const host = document.createElement('div');
+  document.body.append(host);
   // jsdom does not provide the native modal dialog API.
   const showModal = vi.fn();
   const dialog = HTMLDialogElement.prototype;
@@ -28,10 +29,17 @@ it('submits the order shown after moving notes up and down', async () => {
     await nextTick();
     expect([...host.querySelectorAll('li [title]:not(button)')].map((node) => node.textContent))
       .toEqual(['丙', '甲', '乙']);
+    const checkbox = host.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+    expect(checkbox.checked).toBe(true);
+    if (!keepOriginals) {
+      checkbox.click();
+      await nextTick();
+    }
     [...host.querySelectorAll('button')].find((button) => button.textContent?.trim() === '合併為新筆記')!.click();
-    expect(onMerge).toHaveBeenCalledWith(['c', 'a', 'b']);
+    expect(onMerge).toHaveBeenCalledWith(['c', 'a', 'b'], keepOriginals);
   } finally {
     app.unmount();
+    host.remove();
     if (original) Object.defineProperty(dialog, 'showModal', original);
     else Reflect.deleteProperty(dialog, 'showModal');
   }

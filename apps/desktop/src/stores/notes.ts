@@ -537,9 +537,9 @@ export const useNotesStore = defineStore('notes', () => {
     return { count: updatedCount, tagName: tag.name };
   }
 
-  async function batchMergeNotes(noteIds: string[]) {
+  async function batchMergeNotes(noteIds: string[], keepOriginals: boolean) {
     await flushPendingSave();
-    const note = await api.mergeNotes(noteIds);
+    const note = await api.mergeNotes(noteIds, keepOriginals);
     refreshSyncPending();
     try {
       await Promise.all([
