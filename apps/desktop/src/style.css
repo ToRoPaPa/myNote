@@ -271,6 +271,10 @@ select option {
   margin: 0.6rem 0;
 }
 
+.tiptap-editor .ProseMirror .mynote-image-wrapper img {
+  margin: 0;
+}
+
 /* Lowlight syntax highlighting tokens (serene light & dark) */
 .tiptap-editor .ProseMirror pre .hljs-comment,
 .tiptap-editor .ProseMirror pre .hljs-quote {

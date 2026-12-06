@@ -1,9 +1,9 @@
 import { readClipboardImage } from '@/api/tauri';
 
-const rasterImage = /^image\/(png|jpeg|gif|webp|avif|bmp|tiff|x-icon)$/i;
+const rasterImage = /^image\/(png|jpeg|jpg|gif|webp|avif|bmp|tiff|x-icon|svg\+xml|heic|heif)$/i;
 
 function embeddedImage(src: string): File | null {
-  const match = /^data:(image\/[\w-]+);base64,([\w+/=\s]+)$/i.exec(src);
+  const match = /^data:(image\/[\w.+-]+)(?:;[^;,]+)*;base64,([\w+/=\s]+)$/i.exec(src);
   if (!match || !rasterImage.test(match[1])) return null;
   try {
     const bytes = Uint8Array.from(atob(match[2]), (char) => char.charCodeAt(0));
@@ -14,8 +14,16 @@ function embeddedImage(src: string): File | null {
 }
 
 export function clipboardFilename(mimeType: string): string {
-  const extension = rasterImage.exec(mimeType)?.[1].toLowerCase();
-  return `剪貼簿圖片.${extension === 'jpeg' ? 'jpg' : extension ?? 'png'}`;
+  const subtype = rasterImage.exec(mimeType)?.[1].toLowerCase();
+  const ext =
+    subtype === 'jpeg' || subtype === 'jpg'
+      ? 'jpg'
+      : subtype === 'svg+xml'
+        ? 'svg'
+        : subtype === 'x-icon'
+          ? 'ico'
+          : subtype ?? 'png';
+  return `剪貼簿圖片.${ext}`;
 }
 
 async function readImageFallback(): Promise<File[]> {

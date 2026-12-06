@@ -874,6 +874,7 @@ export const useNotesStore = defineStore('notes', () => {
       selection.upnxPaths.length === 0 &&
       selection.enexPaths.length === 0 &&
       selection.pdfPaths.length === 0 &&
+      selection.imagePaths.length === 0 &&
       selection.notes.length === 0
     ) {
       return {
@@ -931,6 +932,31 @@ export const useNotesStore = defineStore('notes', () => {
           title,
           contentHtml,
           contentPlain: contentHtml && htmlToPlainText(contentHtml),
+        });
+        notesImported += 1;
+        attachmentsImported += 1;
+      }
+
+      for (const imagePath of selection.imagePaths) {
+        const base = imagePath.split(/[/\\]/).pop() ?? '匯入的圖片';
+        const title = base.replace(/\.[^.]+$/, '') || '匯入的圖片';
+        const created = await api.createNote({
+          notebookId: defaultNotebookId,
+          title,
+          contentHtml: '',
+          contentPlain: base,
+          editorMode: 'wysiwyg',
+        });
+        const saved = await api.saveAttachmentFromPath(created.id, imagePath);
+        const escapedAlt = saved.filename
+          .replaceAll('&', '&amp;')
+          .replaceAll('"', '&quot;')
+          .replaceAll('<', '&lt;')
+          .replaceAll('>', '&gt;');
+        lastCreated = await api.updateNote({
+          id: created.id,
+          contentHtml: `<p><img src="${saved.mediaUrl}" alt="${escapedAlt}" /></p>`,
+          contentPlain: saved.filename,
         });
         notesImported += 1;
         attachmentsImported += 1;

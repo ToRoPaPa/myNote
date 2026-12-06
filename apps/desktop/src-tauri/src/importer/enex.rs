@@ -710,11 +710,13 @@ struct StoredEnexResource {
 
 fn rewrite_en_note_tags(
     input: &str,
+    stored_resources: &[StoredEnexResource],
     res_by_md5: &HashMap<String, &StoredEnexResource>,
     skipped_res_errors: &HashMap<String, (String, String)>,
 ) -> String {
     let mut out = String::with_capacity(input.len());
     let mut cursor = 0usize;
+    let mut rendered_md5: HashSet<String> = HashSet::new();
 
     while cursor < input.len() {
         let Some(rel_lt) = input[cursor..].find('<') else {
@@ -774,6 +776,7 @@ fn rewrite_en_note_tags(
                     ));
                 } else if is_image {
                     if let Some(res) = matched {
+                        rendered_md5.insert(res.md5.clone());
                         out.push_str(&format!(
                             "<img src=\"{}\" alt=\"{}\" />",
                             escape_html_text(&res.media_url),
@@ -815,6 +818,18 @@ fn rewrite_en_note_tags(
 
         out.push('<');
         cursor = start + 1;
+    }
+
+    for res in stored_resources {
+        if !rendered_md5.contains(&res.md5)
+            && res.mime_type.to_ascii_lowercase().starts_with("image/")
+        {
+            out.push_str(&format!(
+                "<p><img src=\"{}\" alt=\"{}\" /></p>",
+                escape_html_text(&res.media_url),
+                escape_html_text(&res.filename)
+            ));
+        }
     }
 
     out
@@ -1011,8 +1026,12 @@ where
         }
 
         let inner_html = extract_en_note_inner_html(&parsed.raw_content);
-        let rewritten_html =
-            rewrite_en_note_tags(&inner_html, &res_by_md5, &skipped_res_errors);
+        let rewritten_html = rewrite_en_note_tags(
+            &inner_html,
+            &stored_resources,
+            &res_by_md5,
+            &skipped_res_errors,
+        );
         let mut clean_html = strip_tag_block(&rewritten_html, "script");
         clean_html = strip_tag_block(&clean_html, "style");
         clean_html = strip_tag_block(&clean_html, "iframe");
@@ -1279,5 +1298,54 @@ mod tests {
         };
         assert!(!created);
         assert_eq!(existing_tag.name, "BL小說");
+    }
+
+    #[test]
+    fn stream_importer_appends_unreferenced_image_resources_inline() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Database::open_in_memory().unwrap();
+        let attachments_dir = tmp.path().join("attachments");
+        fs::create_dir_all(&attachments_dir).unwrap();
+        let state = AppState::new(db, attachments_dir);
+
+        let extra_png = b"\x89PNG\r\n\x1a\nunreferenced-img";
+        let extra_sha = sha256_hex(extra_png).to_lowercase();
+        let extra_b64 = STANDARD.encode(extra_png);
+
+        let xml = format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>
+<en-export>
+  <note>
+    <title>圖片未引用筆記</title>
+    <content><![CDATA[<en-note><p>只有文字沒有 en-media</p></en-note>]]></content>
+    <resource>
+      <data encoding=\"base64\">{extra_b64}</data>
+      <mime>image/png</mime>
+      <resource-attributes><file-name>orphan.png</file-name></resource-attributes>
+    </resource>
+  </note>
+</en-export>"
+        );
+        let enex_path = tmp.path().join("unreferenced.enex");
+        fs::write(&enex_path, xml.as_bytes()).unwrap();
+
+        let report = import_enex_file_with_progress(
+            &state,
+            &enex_path.to_string_lossy(),
+            None,
+            true,
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(report.notes_imported, 1);
+        assert_eq!(report.attachments_imported, 1);
+
+        let db = state.db.lock().unwrap();
+        let notes = db.list_notes(Default::default()).unwrap();
+        let note = db.get_note(&notes[0].id).unwrap();
+        assert!(note
+            .content_html
+            .contains(&format!("mynote-media://localhost/{extra_sha}")));
+        assert!(note.content_html.contains("alt=\"orphan.png\""));
     }
 }

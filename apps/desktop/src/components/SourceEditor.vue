@@ -149,6 +149,14 @@ onMounted(() => {
           emit('attachFiles', files);
           return true;
         },
+        drop(event) {
+          if (props.readOnly) return false;
+          const files = Array.from(event.dataTransfer?.files ?? []);
+          if (files.length === 0) return false;
+          event.preventDefault();
+          emit('attachFiles', files);
+          return true;
+        },
       }),
       EditorView.updateListener.of((update) => {
         if (update.docChanged) {

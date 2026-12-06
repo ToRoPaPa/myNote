@@ -29,7 +29,30 @@ export interface ImportSelectionResult {
   upnxPaths: string[];
   enexPaths: string[];
   pdfPaths: string[];
+  imagePaths: string[];
   notes: ImportedNotePayload[];
+}
+
+const IMPORT_IMAGE_EXTENSIONS = [
+  'png',
+  'jpg',
+  'jpeg',
+  'gif',
+  'webp',
+  'bmp',
+  'tif',
+  'tiff',
+  'svg',
+  'avif',
+  'heic',
+  'heif',
+  'ico',
+];
+
+function isImportImagePath(lowerPath: string): boolean {
+  const dot = lowerPath.lastIndexOf('.');
+  if (dot < 0) return false;
+  return IMPORT_IMAGE_EXTENSIONS.includes(lowerPath.slice(dot + 1));
 }
 
 function sanitizeFilename(name: string): string {
@@ -216,6 +239,7 @@ export async function parseImportFilePaths(
   const upnxPaths: string[] = [];
   const enexPaths: string[] = [];
   const pdfPaths: string[] = [];
+  const imagePaths: string[] = [];
   const notes: ImportedNotePayload[] = [];
 
   for (const path of paths) {
@@ -232,6 +256,11 @@ export async function parseImportFilePaths(
 
     if (lower.endsWith('.pdf')) {
       pdfPaths.push(path);
+      continue;
+    }
+
+    if (isImportImagePath(lower)) {
+      imagePaths.push(path);
       continue;
     }
 
@@ -299,25 +328,35 @@ export async function parseImportFilePaths(
     });
   }
 
-  return { upnxPaths, enexPaths, pdfPaths, notes };
+  return { upnxPaths, enexPaths, pdfPaths, imagePaths, notes };
 }
 
 /**
- * Opens a multi-file picker for UpNote `.upnx` backups, Markdown, HTML, plain text, Evernote `.enex`, or PDF files.
+ * Opens a multi-file picker for UpNote `.upnx` backups, Markdown, HTML, plain text, Evernote `.enex`, PDF, or image files.
  */
 export async function importNotesFromFiles(): Promise<ImportSelectionResult> {
   const selected = await open({
-    title: '匯入筆記（UpNote .upnx / Markdown / HTML / Evernote .enex / PDF / 純文字）',
+    title: '匯入筆記（UpNote .upnx / Markdown / HTML / Evernote .enex / PDF / 圖片 / 純文字）',
     multiple: true,
     filters: [
       {
-        name: '支援的筆記與備份檔',
-        extensions: ['upnx', 'md', 'markdown', 'html', 'htm', 'txt', 'enex', 'pdf'],
+        name: '支援的筆記、備份與圖片檔',
+        extensions: [
+          'upnx',
+          'md',
+          'markdown',
+          'html',
+          'htm',
+          'txt',
+          'enex',
+          'pdf',
+          ...IMPORT_IMAGE_EXTENSIONS,
+        ],
       },
     ],
   });
 
-  if (!selected) return { upnxPaths: [], enexPaths: [], pdfPaths: [], notes: [] };
+  if (!selected) return { upnxPaths: [], enexPaths: [], pdfPaths: [], imagePaths: [], notes: [] };
   const paths = Array.isArray(selected) ? selected : [selected];
   return parseImportFilePaths(paths);
 }

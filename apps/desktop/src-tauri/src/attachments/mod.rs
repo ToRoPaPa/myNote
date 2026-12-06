@@ -38,6 +38,24 @@ pub fn guess_mime_type(filename: &str, bytes: &[u8]) -> String {
     if bytes.starts_with(&[0x50, 0x4b, 0x03, 0x04]) {
         return "application/zip".into();
     }
+    if bytes.starts_with(b"BM") {
+        return "image/bmp".into();
+    }
+    if bytes.starts_with(b"II*\0") || bytes.starts_with(b"MM\0*") {
+        return "image/tiff".into();
+    }
+    if bytes.starts_with(&[0x00, 0x00, 0x01, 0x00]) {
+        return "image/x-icon".into();
+    }
+    if bytes.len() >= 12 && &bytes[4..8] == b"ftyp" {
+        let brand = &bytes[8..12];
+        if matches!(brand, b"avif" | b"avis") {
+            return "image/avif".into();
+        }
+        if matches!(brand, b"heic" | b"heix" | b"hevc" | b"hevx" | b"mif1" | b"msf1") {
+            return "image/heic".into();
+        }
+    }
     let head = std::str::from_utf8(&bytes[..bytes.len().min(512)]).unwrap_or("");
     if head.trim_start().starts_with("<svg") || head.contains("<svg ") {
         return "image/svg+xml".into();
@@ -54,9 +72,12 @@ pub fn guess_mime_type(filename: &str, bytes: &[u8]) -> String {
         "jpg" | "jpeg" => "image/jpeg",
         "gif" => "image/gif",
         "webp" => "image/webp",
+        "bmp" => "image/bmp",
+        "tif" | "tiff" => "image/tiff",
         "svg" => "image/svg+xml",
         "ico" => "image/x-icon",
         "avif" => "image/avif",
+        "heic" | "heif" => "image/heic",
         "pdf" => "application/pdf",
         "txt" => "text/plain; charset=utf-8",
         "md" | "markdown" => "text/markdown; charset=utf-8",
@@ -200,6 +221,12 @@ mod tests {
             "image/png"
         );
         assert_eq!(guess_mime_type("pic.bin", &[0xff, 0xd8, 0xff, 0xe0]), "image/jpeg");
+        assert_eq!(guess_mime_type("img.bin", b"BM1234"), "image/bmp");
+        assert_eq!(guess_mime_type("scan.bin", b"II*\0\x08\0\0\0"), "image/tiff");
+        assert_eq!(guess_mime_type("icon.bin", &[0x00, 0x00, 0x01, 0x00, 0x01, 0x00]), "image/x-icon");
+        assert_eq!(guess_mime_type("hero.bin", b"\x00\x00\x00\x1cftypavif\x00\x00\x00\x00"), "image/avif");
+        assert_eq!(guess_mime_type("photo.bin", b"\x00\x00\x00\x18ftypheic\x00\x00\x00\x00"), "image/heic");
+        assert_eq!(guess_mime_type("fallback.heif", b"1234"), "image/heic");
         assert_eq!(guess_mime_type("doc.bin", b"%PDF-1.7"), "application/pdf");
         assert_eq!(guess_mime_type("notes.md", b"# Hello"), "text/markdown; charset=utf-8");
         assert_eq!(guess_mime_type("unknown.xyz", b"1234"), "application/octet-stream");

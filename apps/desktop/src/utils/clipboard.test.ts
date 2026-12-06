@@ -44,6 +44,22 @@ describe('pasting files from the clipboard', () => {
     })]);
   });
 
+  it('converts embedded SVG and parameterized data-URI clipboard images into files', () => {
+    const svgResult = pastedFiles(clipboard({
+      getData: (type) => type === 'text/html' ? '<img src="data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=">' : '',
+    }));
+    expect(svgResult).toEqual([expect.objectContaining({
+      name: '剪貼簿圖片.svg', type: 'image/svg+xml',
+    })]);
+
+    const paramResult = pastedFiles(clipboard({
+      getData: (type) => type === 'text/html' ? '<img src="data:image/png;charset=utf-8;base64,AQID">' : '',
+    }));
+    expect(paramResult).toEqual([expect.objectContaining({
+      name: '剪貼簿圖片.png', size: 3, type: 'image/png',
+    })]);
+  });
+
   it('leaves text and rich HTML pastes to the editor', () => {
     expect(pastedFiles(clipboard({ getData: (type) => type === 'text/plain' ? '漢字' : '' })))
       .toBeNull();

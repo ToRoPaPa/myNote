@@ -290,7 +290,7 @@ async function handleBrowseFiles() {
               v-model="manualPath"
               type="text"
               :disabled="busy"
-              placeholder="貼上 .upnx / .md / .enex / .html / .pdf 完整路徑…"
+              placeholder="貼上 .upnx / .md / .enex / .html / .pdf / 圖片完整路徑…"
               class="flex-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-3 py-2 text-xs font-mono text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none focus:border-[var(--accent)] disabled:opacity-50"
             />
             <button

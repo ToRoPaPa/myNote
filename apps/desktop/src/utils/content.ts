@@ -511,6 +511,67 @@ export function normalizeMediaUrlsForStorage(html: string): string {
   );
 }
 
+const MEDIA_SHA256_RE = /(?:mynote-media:\/\/localhost\/|https?:\/\/mynote-media\.localhost\/)([a-f0-9]{64})/i;
+
+/**
+ * Extracts the lowercase 64-char SHA-256 hash from an internal media URL, or returns null.
+ */
+export function extractMediaSha256(url: string): string | null {
+  if (!url) return null;
+  const match = MEDIA_SHA256_RE.exec(url);
+  return match ? match[1].toLowerCase() : null;
+}
+
+/**
+ * Collects all internal media SHA-256 hashes currently referenced by `<img>` tags in note HTML.
+ */
+export function extractInlineMediaHashes(html: string): Set<string> {
+  const hashes = new Set<string>();
+  if (!html) return hashes;
+  const normalized = normalizeMediaUrlsForStorage(html);
+  const imgSrcRe = /<img\b[^>]*\bsrc=["']([^"']+)["']/gi;
+  let match: RegExpExecArray | null;
+  while ((match = imgSrcRe.exec(normalized)) !== null) {
+    const hash = extractMediaSha256(match[1]);
+    if (hash) hashes.add(hash);
+  }
+  return hashes;
+}
+
+/**
+ * Removes all inline `<img>` tags pointing to the specified SHA-256 attachment from HTML.
+ */
+export function removeMediaImagesFromHtml(html: string, sha256: string): string {
+  if (!html || !sha256) return normalizeMediaUrlsForStorage(html);
+  const target = sha256.toLowerCase();
+  const normalized = normalizeMediaUrlsForStorage(html);
+
+  if (typeof DOMParser !== 'undefined') {
+    const doc = new DOMParser().parseFromString(normalized, 'text/html');
+    let changed = false;
+    for (const img of Array.from(doc.querySelectorAll('img'))) {
+      const hash = extractMediaSha256(img.getAttribute('src') ?? '');
+      if (hash !== target) continue;
+      changed = true;
+      const parent = img.parentElement;
+      img.remove();
+      if (
+        parent &&
+        parent.tagName === 'P' &&
+        parent.childNodes.length === 0 &&
+        !parent.textContent?.trim()
+      ) {
+        parent.remove();
+      }
+    }
+    return changed ? doc.body.innerHTML : normalized;
+  }
+
+  return normalized.replace(/<img\b[^>]*\bsrc=["']([^"']+)["'][^>]*\/?>/gi, (tag, src: string) =>
+    extractMediaSha256(src) === target ? '' : tag,
+  );
+}
+
 export function formatFileSizeZh(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;

@@ -10,6 +10,7 @@ import {
 } from 'vue';
 import { open as openFileDialog, save } from '@tauri-apps/plugin-dialog';
 import { open as openExternalUrl } from '@tauri-apps/plugin-shell';
+import { getCurrentWebview } from '@tauri-apps/api/webview';
 import type { AttachmentWithUrl, EditorMode, NoteRevision } from '@mynote/shared';
 import {
   CaseSensitive,
@@ -39,12 +40,14 @@ import {
   Trash2,
   X,
 } from 'lucide-vue-next';
-import { exportAttachmentToPath } from '@/api/tauri';
+import { deleteAttachment as deleteAttachmentApi, exportAttachmentToPath } from '@/api/tauri';
 import { useNotesStore } from '@/stores/notes';
 import { useUiStore } from '@/stores/ui';
 import {
+  extractInlineMediaHashes,
   htmlToMarkdown,
   markdownToHtml,
+  removeMediaImagesFromHtml,
   resolveMediaUrlsForWebview,
   sanitizeHtml,
 } from '@/utils/content';
@@ -135,6 +138,28 @@ const notebookMenuOpen = ref(false);
 const notebookMenuEl = ref<HTMLDivElement | null>(null);
 const exportMenuOpen = ref(false);
 const exportMenuEl = ref<HTMLDivElement | null>(null);
+const isDragOver = ref(false);
+const pendingRemovedHashes = ref<Set<string>>(new Set());
+
+interface PendingAttachmentRemoval {
+  noteId: string;
+  attachmentIds: string[];
+  timer: ReturnType<typeof setTimeout>;
+}
+const pendingRemoveTimers = new Map<string, PendingAttachmentRemoval>();
+let unlistenDragDrop: (() => void) | null = null;
+
+const inlineImageHashes = computed(() =>
+  extractInlineMediaHashes(notesStore.activeNote?.contentHtml ?? ''),
+);
+
+const visibleAttachments = computed(() =>
+  notesStore.activeAttachments.filter((att) => {
+    if (!att.mimeType.startsWith('image/')) return true;
+    const hash = att.sha256.toLowerCase();
+    return !inlineImageHashes.value.has(hash) && !pendingRemovedHashes.value.has(hash);
+  }),
+);
 
 const activeNotebookLabel = computed(() => {
   const nbId = notesStore.activeNote?.notebookId;
@@ -161,12 +186,94 @@ function handleOutsideMenuClick(event: MouseEvent) {
   }
 }
 
-onMounted(() => {
+onMounted(async () => {
   window.addEventListener('mousedown', handleOutsideMenuClick);
+  try {
+    unlistenDragDrop = await getCurrentWebview().onDragDropEvent((event) => {
+      if (event.payload.type === 'enter' || event.payload.type === 'over') {
+        if (
+          notesStore.activeNote &&
+          !notesStore.activeNote.isTrashed &&
+          !selectedPdf.value &&
+          !uiStore.appLocked &&
+          !document.querySelector('dialog[open]')
+        ) {
+          isDragOver.value = true;
+        }
+      } else if (event.payload.type === 'leave') {
+        isDragOver.value = false;
+      } else if (event.payload.type === 'drop') {
+        isDragOver.value = false;
+        if (
+          notesStore.activeNote &&
+          !notesStore.activeNote.isTrashed &&
+          !selectedPdf.value &&
+          !uiStore.appLocked &&
+          !document.querySelector('dialog[open]') &&
+          event.payload.paths.length > 0
+        ) {
+          void attachLocalPaths(event.payload.paths);
+        }
+      }
+    });
+  } catch {
+    // Ignore outside Tauri runtime
+  }
 });
 
 onBeforeUnmount(() => {
   window.removeEventListener('mousedown', handleOutsideMenuClick);
+  unlistenDragDrop?.();
+  unlistenDragDrop = null;
+  for (const entry of pendingRemoveTimers.values()) {
+    clearTimeout(entry.timer);
+    void deleteAttachmentsById(entry.noteId, entry.attachmentIds);
+  }
+  pendingRemoveTimers.clear();
+});
+
+async function deleteAttachmentsById(noteId: string, attachmentIds: string[]) {
+  for (const attId of attachmentIds) {
+    try {
+      if (notesStore.activeNote?.id === noteId) {
+        await notesStore.removeAttachment(attId);
+      } else {
+        await deleteAttachmentApi(attId);
+      }
+    } catch {
+      // Ignore already-deleted attachments
+    }
+  }
+}
+
+function clearPendingHashRemoval(hash: string) {
+  const existing = pendingRemoveTimers.get(hash);
+  if (existing) {
+    clearTimeout(existing.timer);
+    pendingRemoveTimers.delete(hash);
+  }
+  if (pendingRemovedHashes.value.has(hash)) {
+    const next = new Set(pendingRemovedHashes.value);
+    next.delete(hash);
+    pendingRemovedHashes.value = next;
+  }
+}
+
+watch(
+  () => notesStore.activeNote?.id,
+  () => {
+    pendingRemovedHashes.value = new Set();
+  },
+);
+
+watch(inlineImageHashes, (hashes) => {
+  const activeId = notesStore.activeNote?.id;
+  if (!activeId) return;
+  for (const [hash, entry] of pendingRemoveTimers.entries()) {
+    if (entry.noteId === activeId && hashes.has(hash)) {
+      clearPendingHashRemoval(hash);
+    }
+  }
 });
 
 const currentMode = computed<EditorMode>(
@@ -514,6 +621,46 @@ async function selectExistingTag(name: string) {
   showTagDropdown.value = false;
 }
 
+function showAttachSuccessToast(insertedImages: number, otherFiles: number) {
+  if (insertedImages > 0 && otherFiles > 0) {
+    uiStore.showToast(`已插入 ${insertedImages} 張圖片，另附加 ${otherFiles} 個檔案`, 'success');
+  } else if (insertedImages === 1) {
+    uiStore.showToast('已插入圖片至筆記', 'success');
+  } else if (insertedImages > 1) {
+    uiStore.showToast(`已插入 ${insertedImages} 張圖片至筆記`, 'success');
+  } else if (otherFiles > 0) {
+    uiStore.showToast(`已附加 ${otherFiles} 個檔案至本機`, 'success');
+  }
+}
+
+async function attachLocalPaths(paths: string[]) {
+  const note = notesStore.activeNote;
+  if (!note || note.isTrashed || paths.length === 0) return;
+  const origin = noteKey.value;
+  let insertedImages = 0;
+  let otherFiles = 0;
+  try {
+    for (const p of paths) {
+      const att = await notesStore.uploadAttachmentFromPath(p);
+      if (!att) continue;
+      if (att.mimeType.startsWith('image/')) {
+        if (noteKey.value === origin) {
+          insertPastedImage(att);
+        }
+        insertedImages += 1;
+      } else {
+        otherFiles += 1;
+      }
+    }
+    showAttachSuccessToast(insertedImages, otherFiles);
+  } catch (err) {
+    uiStore.showToast(
+      `附加失敗：${err instanceof Error ? err.message : String(err)}`,
+      'error',
+    );
+  }
+}
+
 async function handlePickAttachment() {
   if (!notesStore.activeNote || notesStore.activeNote.isTrashed) return;
   try {
@@ -523,13 +670,7 @@ async function handlePickAttachment() {
     });
     if (!selected) return;
     const paths = Array.isArray(selected) ? selected : [selected];
-    for (const p of paths) {
-      const att = await notesStore.uploadAttachmentFromPath(p);
-      if (att && att.mimeType.startsWith('image/') && currentMode.value === 'wysiwyg') {
-        wysiwygRef.value?.insertImage(att.mediaUrl, att.filename);
-      }
-    }
-    uiStore.showToast(`已附加 ${paths.length} 個檔案`, 'success');
+    await attachLocalPaths(paths);
   } catch (err) {
     uiStore.showToast(
       `附加失敗：${err instanceof Error ? err.message : String(err)}`,
@@ -542,6 +683,8 @@ async function handleAttachFiles(input: File[] | Promise<File[]>) {
   const note = notesStore.activeNote;
   if (!note || note.isTrashed) return;
   const origin = noteKey.value;
+  let insertedImages = 0;
+  let otherFiles = 0;
   try {
     const files = await input;
     if (files.length === 0) return;
@@ -553,11 +696,16 @@ async function handleAttachFiles(input: File[] | Promise<File[]>) {
         bytes,
         file.type || undefined,
       );
-      if (attachment.mimeType.startsWith('image/') && noteKey.value === origin) {
-        insertPastedImage(attachment);
+      if (attachment.mimeType.startsWith('image/')) {
+        if (noteKey.value === origin) {
+          insertPastedImage(attachment);
+        }
+        insertedImages += 1;
+      } else {
+        otherFiles += 1;
       }
     }
-    uiStore.showToast(`已儲存 ${files.length} 個附件至本機`, 'success');
+    showAttachSuccessToast(insertedImages, otherFiles);
   } catch (err) {
     uiStore.showToast(
       `附件儲存失敗：${err instanceof Error ? err.message : String(err)}`,
@@ -573,21 +721,90 @@ function insertPastedImage(attachment: AttachmentWithUrl) {
   }
   if (currentMode.value === 'markdown') {
     const alt = attachment.filename.replace(/[\r\n]/g, ' ').replace(/[\\[\]]/g, '\\$&');
-    sourceEditorRef.value?.insertText(`![${alt}](${attachment.mediaUrl})`);
+    sourceEditorRef.value?.insertText(`![${alt}](${attachment.mediaUrl})\n`);
     return;
   }
   const image = document.createElement('img');
   image.src = attachment.mediaUrl;
   image.alt = attachment.filename;
-  sourceEditorRef.value?.insertText(image.outerHTML);
+  sourceEditorRef.value?.insertText(`${image.outerHTML}\n`);
 }
 
 function handleInsertAttachmentImage(att: AttachmentWithUrl) {
-  if (currentMode.value === 'wysiwyg') {
-    wysiwygRef.value?.insertImage(att.mediaUrl, att.filename);
-  } else {
-    uiStore.showToast('請切換至「一般」模式以直接插入圖片');
+  insertPastedImage(att);
+  uiStore.showToast('已插入圖片至筆記內文', 'success');
+}
+
+function handleInsertAllAttachmentImages(atts: AttachmentWithUrl[]) {
+  if (atts.length === 0) return;
+  for (const att of atts) {
+    insertPastedImage(att);
   }
+  uiStore.showToast(`已插入 ${atts.length} 張圖片至筆記內文`, 'success');
+}
+
+async function handleInlineImageRemoved(sha256: string, immediate: boolean) {
+  const note = notesStore.activeNote;
+  if (!note) return;
+  const hash = sha256.toLowerCase();
+  if (!immediate && inlineImageHashes.value.has(hash)) return;
+
+  const matchingIds = notesStore.activeAttachments
+    .filter((att) => att.sha256.toLowerCase() === hash)
+    .map((att) => att.id);
+  if (matchingIds.length === 0) return;
+
+  clearPendingHashRemoval(hash);
+
+  if (immediate) {
+    await deleteAttachmentsById(note.id, matchingIds);
+    uiStore.showToast('已刪除圖片');
+    return;
+  }
+
+  const next = new Set(pendingRemovedHashes.value);
+  next.add(hash);
+  pendingRemovedHashes.value = next;
+
+  const capturedNoteId = note.id;
+  const timer = setTimeout(() => {
+    pendingRemoveTimers.delete(hash);
+    if (notesStore.activeNote?.id === capturedNoteId && inlineImageHashes.value.has(hash)) {
+      clearPendingHashRemoval(hash);
+      return;
+    }
+    void deleteAttachmentsById(capturedNoteId, matchingIds).finally(() => {
+      if (notesStore.activeNote?.id === capturedNoteId) {
+        const cleaned = new Set(pendingRemovedHashes.value);
+        cleaned.delete(hash);
+        pendingRemovedHashes.value = cleaned;
+      }
+    });
+  }, 3000);
+
+  pendingRemoveTimers.set(hash, {
+    noteId: capturedNoteId,
+    attachmentIds: matchingIds,
+    timer,
+  });
+}
+
+async function handleRemoveAttachment(id: string) {
+  const att = notesStore.activeAttachments.find((item) => item.id === id);
+  await notesStore.removeAttachment(id);
+  if (att && att.mimeType.startsWith('image/') && notesStore.activeNote) {
+    const cleanedHtml = removeMediaImagesFromHtml(notesStore.activeNote.contentHtml, att.sha256);
+    if (cleanedHtml !== notesStore.activeNote.contentHtml) {
+      notesStore.updateActiveNoteDraft({ contentHtml: cleanedHtml });
+      modeVersion.value += 1;
+      if (currentMode.value === 'markdown') {
+        sourceDraft.value = htmlToMarkdown(cleanedHtml);
+      } else if (currentMode.value === 'html') {
+        sourceDraft.value = sanitizeHtml(cleanedHtml);
+      }
+    }
+  }
+  uiStore.showToast('已移除附件');
 }
 
 function openPreviewImage(src: string, alt: string) {
@@ -618,7 +835,15 @@ async function openSourceUrl(url: string) {
 </script>
 
 <template>
-  <main class="flex-1 min-w-0 h-full flex flex-col bg-[var(--surface-editor)]">
+  <main class="relative flex-1 min-w-0 h-full flex flex-col bg-[var(--surface-editor)]">
+    <div
+      v-if="isDragOver"
+      class="pointer-events-none absolute inset-2 z-40 flex items-center justify-center rounded-2xl border-2 border-dashed border-[var(--accent)] bg-[var(--accent-soft)]/80 backdrop-blur-xs"
+    >
+      <div class="rounded-xl bg-[var(--surface-elevated)] px-4 py-2.5 text-sm font-medium text-[var(--accent)] shadow-lg">
+        放開以插入圖片或附加檔案到此筆記
+      </div>
+    </div>
     <!-- Top Header Bar -->
     <header class="h-11 shrink-0 border-b border-[var(--border-subtle)] px-3 flex items-center justify-between gap-2">
       <div class="flex items-center gap-1 min-w-0">
@@ -1202,6 +1427,7 @@ async function openSourceUrl(url: string) {
             @request-attachment="handlePickAttachment"
             @attach-files="handleAttachFiles"
             @preview-image="openPreviewImage"
+            @image-removed="handleInlineImageRemoved"
             @search-stats="
               (total, idx) => {
                 findTotal = total;
@@ -1324,17 +1550,13 @@ async function openSourceUrl(url: string) {
       </div>
 
       <AttachmentBar
-        :attachments="notesStore.activeAttachments"
+        :attachments="visibleAttachments"
         :editable="!notesStore.activeNote.isTrashed"
         @insert-image="handleInsertAttachmentImage"
+        @insert-all-images="handleInsertAllAttachmentImages"
         @preview-image="openPreviewImage"
         @preview-pdf="pdfStartPage = 1; pdfSelection = $event"
-        @remove="
-          (id) =>
-            notesStore
-              .removeAttachment(id)
-              .then(() => uiStore.showToast('已移除附件'))
-        "
+        @remove="handleRemoveAttachment"
       />
     </template>
 

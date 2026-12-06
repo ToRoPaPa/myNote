@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { onBeforeUnmount, ref, watch } from 'vue';
-import { EditorContent, Extension, useEditor } from '@tiptap/vue-3';
+import { EditorContent, Extension, VueNodeViewRenderer, useEditor } from '@tiptap/vue-3';
 import type { Node as PMNode } from '@tiptap/pm/model';
-import { Plugin, PluginKey } from '@tiptap/pm/state';
+import { NodeSelection, Plugin, PluginKey } from '@tiptap/pm/state';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
 import StarterKit from '@tiptap/starter-kit';
 import Placeholder from '@tiptap/extension-placeholder';
@@ -44,6 +44,8 @@ import {
 } from 'lucide-vue-next';
 import {
   cleanPastedHtml,
+  extractInlineMediaHashes,
+  extractMediaSha256,
   isPlainTerminalHtml,
   looksLikeMarkdown,
   markdownToHtml,
@@ -54,6 +56,7 @@ import {
 } from '@/utils/content';
 import { pastedFiles } from '@/utils/clipboard';
 import { findTextMatches, type TextMatchRange } from '@/utils/editorTools';
+import NoteImageView from './NoteImageView.vue';
 
 interface SearchPluginState {
   query: string;
@@ -200,14 +203,40 @@ const emit = defineEmits<{
   requestAttachment: [];
   attachFiles: [files: File[] | Promise<File[]>];
   previewImage: [src: string, alt: string];
+  imageRemoved: [sha256: string, immediate: boolean];
   searchStats: [total: number, activeIndex: number];
 }>();
 
 const scrollContainerEl = ref<HTMLDivElement | null>(null);
+let lastInlineHashes = extractInlineMediaHashes(props.modelValue);
 
 function prepareHtmlForEditor(html: string): string {
   return resolveMediaUrlsForWebview(sanitizeHtml(html));
 }
+
+interface NoteImageOptions {
+  inline: boolean;
+  allowBase64: boolean;
+  HTMLAttributes: Record<string, unknown>;
+  onPreview?: (src: string, alt: string) => void;
+  onDelete?: (src: string) => void;
+}
+
+const NoteImage = Image.extend<NoteImageOptions>({
+  addOptions() {
+    return {
+      ...this.parent?.(),
+      inline: false,
+      allowBase64: false,
+      HTMLAttributes: {},
+      onPreview: undefined,
+      onDelete: undefined,
+    };
+  },
+  addNodeView() {
+    return VueNodeViewRenderer(NoteImageView);
+  },
+});
 
 const lowlight = createLowlight(common);
 
@@ -245,7 +274,16 @@ const editor = useEditor({
     TableRow,
     TableHeader,
     TableCell,
-    Image,
+    NoteImage.configure({
+      onPreview: (src, alt) => emit('previewImage', src, alt),
+      onDelete: (src) => {
+        const hash = extractMediaSha256(src);
+        if (hash) {
+          lastInlineHashes.delete(hash);
+          emit('imageRemoved', hash, true);
+        }
+      },
+    }),
     SearchHighlightExtension,
   ],
   editorProps: {
@@ -297,21 +335,17 @@ const editor = useEditor({
       }
       return false;
     },
-    handleClick: (_view, _pos, event) => {
-      const target = event.target as HTMLElement | null;
-      if (target && target.tagName === 'IMG') {
-        const src = (target as HTMLImageElement).src;
-        const alt = (target as HTMLImageElement).alt || '';
-        if (src) {
-          emit('previewImage', src, alt);
-          return true;
-        }
-      }
-      return false;
-    },
   },
   onUpdate: ({ editor: ed }) => {
-    emit('update:modelValue', normalizeMediaUrlsForStorage(ed.getHTML()));
+    const normalized = normalizeMediaUrlsForStorage(ed.getHTML());
+    const nextHashes = extractInlineMediaHashes(normalized);
+    for (const hash of lastInlineHashes) {
+      if (!nextHashes.has(hash)) {
+        emit('imageRemoved', hash, false);
+      }
+    }
+    lastInlineHashes = nextHashes;
+    emit('update:modelValue', normalized);
     const st = searchPluginKey.getState(ed.state);
     if (st && st.query) {
       emit('searchStats', st.matches.length, st.activeIndex);
@@ -322,6 +356,7 @@ const editor = useEditor({
 watch(
   () => props.noteKey,
   () => {
+    lastInlineHashes = extractInlineMediaHashes(props.modelValue);
     if (!editor.value) return;
     const clean = prepareHtmlForEditor(props.modelValue);
     if (editor.value.getHTML() !== clean) {
@@ -334,6 +369,7 @@ watch(
   () => props.modelValue,
   (val) => {
     if (!editor.value || editor.value.isFocused) return;
+    lastInlineHashes = extractInlineMediaHashes(val);
     const clean = prepareHtmlForEditor(val);
     if (editor.value.getHTML() !== clean) {
       editor.value.commands.setContent(clean, false);
@@ -374,11 +410,28 @@ function handleLinkClick() {
 
 function insertImage(url: string, alt = '') {
   if (!editor.value) return;
-  editor.value
-    .chain()
-    .focus()
-    .setImage({ src: toWebviewMediaUrl(url), alt })
-    .run();
+  const ed = editor.value;
+  const resolved = toWebviewMediaUrl(url);
+  const content = [
+    { type: 'image', attrs: { src: resolved, alt } },
+    { type: 'paragraph' },
+  ];
+
+  ed.commands.focus();
+  const { selection } = ed.state;
+  if (selection instanceof NodeSelection) {
+    ed.commands.setTextSelection(selection.to);
+  } else if (selection.$from.parent.type.name === 'codeBlock') {
+    const afterPos = selection.$from.after();
+    ed.chain().insertContentAt(afterPos, content).focus(afterPos + 2).run();
+    return;
+  }
+
+  const ok = ed.chain().focus().insertContent(content).run();
+  if (!ok) {
+    const endPos = ed.state.doc.content.size;
+    ed.chain().insertContentAt(endPos, content).focus().run();
+  }
 }
 
 function scrollActiveMatchIntoView() {

@@ -2,11 +2,14 @@
 import { describe, expect, it } from 'vitest';
 import {
   cleanPastedHtml,
+  extractInlineMediaHashes,
+  extractMediaSha256,
   htmlToMarkdown,
   htmlToPlainText,
   isPlainTerminalHtml,
   looksLikeMarkdown,
   markdownToHtml,
+  removeMediaImagesFromHtml,
   sanitizeHtml,
   sanitizeSnippet,
 } from './content';
@@ -128,5 +131,25 @@ describe('content conversion & sanitization utilities', () => {
     expect(cleanedRich).toContain('<a href="https://example.com">連結</a>');
     expect(cleanedRich).toContain('#e11d48');
     expect(cleanedRich).toContain('#fef08a');
+  });
+
+  it('extracts and removes internal media image hashes safely', () => {
+    const h1 = 'a'.repeat(64);
+    const h2 = 'b'.repeat(64);
+    expect(extractMediaSha256(`mynote-media://localhost/${h1}`)).toBe(h1);
+    expect(extractMediaSha256(`http://mynote-media.localhost/${h2.toUpperCase()}`)).toBe(h2);
+    expect(extractMediaSha256('https://example.com/pic.png')).toBeNull();
+
+    const html = `<p><img src="http://mynote-media.localhost/${h1}" alt="first"></p><p>Keep text <img src="mynote-media://localhost/${h2}" alt="second"></p>`;
+    expect([...extractInlineMediaHashes(html)].sort()).toEqual([h1, h2]);
+
+    const afterRemoveH1 = removeMediaImagesFromHtml(html, h1);
+    expect(afterRemoveH1).not.toContain(h1);
+    expect(afterRemoveH1).toContain(`mynote-media://localhost/${h2}`);
+    expect(afterRemoveH1).toContain('Keep text');
+
+    const afterRemoveH2 = removeMediaImagesFromHtml(afterRemoveH1, h2);
+    expect(afterRemoveH2).not.toContain(h2);
+    expect(afterRemoveH2).toContain('Keep text');
   });
 });
