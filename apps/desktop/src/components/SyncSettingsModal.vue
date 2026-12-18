@@ -52,6 +52,7 @@ const confirmPassword = ref('');
 const errorMsg = ref<string | null>(null);
 const recoveryKeyOnce = ref<string | null>(null);
 const copiedKey = ref(false);
+const signingInAgain = ref(false);
 
 const viewMode = computed<'setup_or_login' | 'locked' | 'connected'>(() => {
   if (!syncStore.status.configured) return 'setup_or_login';
@@ -239,6 +240,20 @@ async function handleSyncNow() {
     }
   } catch (err) {
     errorMsg.value = err instanceof Error ? err.message : String(err);
+  }
+}
+
+async function handleReauthorize() {
+  errorMsg.value = null;
+  signingInAgain.value = true;
+  try {
+    if (await syncStore.reauthorizeGoogleDrive()) {
+      uiStore.showToast('已重新登入 Google 帳號並完成同步', 'success');
+    }
+  } catch (err) {
+    errorMsg.value = err instanceof Error ? err.message : String(err);
+  } finally {
+    signingInAgain.value = false;
   }
 }
 
@@ -748,11 +763,24 @@ async function handleDisconnect() {
             上次同步錯誤：{{ syncStore.status.lastError }}
           </div>
 
+          <button
+            v-if="syncStore.status.provider === 'google_drive'"
+            type="button"
+            :disabled="syncStore.busy || syncStore.status.syncing"
+            class="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-[var(--accent)] px-3 py-2 text-xs font-medium text-[var(--accent)] hover:bg-[var(--accent-soft)] disabled:opacity-50 cursor-pointer"
+            @click="handleReauthorize"
+          >
+            <Loader2 v-if="signingInAgain" class="h-4 w-4 animate-spin" />
+            <RefreshCw v-else class="h-4 w-4" />
+            {{ signingInAgain ? '正在重新登入並同步…' : '重新登入 Google 帳號' }}
+          </button>
+
           <div class="flex items-center justify-between gap-2 pt-1">
             <div class="flex items-center gap-2">
               <button
                 type="button"
                 class="inline-flex items-center gap-1 rounded-xl border border-[var(--border-subtle)] px-3 py-1.5 text-xs text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] transition cursor-pointer"
+                :disabled="syncStore.busy"
                 @click="syncStore.lockVault()"
               >
                 <Lock class="h-3.5 w-3.5" />
@@ -761,6 +789,7 @@ async function handleDisconnect() {
               <button
                 type="button"
                 class="inline-flex items-center gap-1 rounded-xl border border-rose-500/25 text-rose-600 dark:text-rose-400 px-3 py-1.5 text-xs hover:bg-rose-500/10 transition cursor-pointer"
+                :disabled="syncStore.busy"
                 @click="handleDisconnect"
               >
                 <CloudOff class="h-3.5 w-3.5" />

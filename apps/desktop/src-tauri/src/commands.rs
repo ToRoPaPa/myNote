@@ -617,6 +617,11 @@ pub fn get_google_oauth_config(
 }
 
 #[tauri::command]
+pub async fn reauthorize_google_drive(app: AppHandle, state: State<'_, AppState>) -> Result<(), AppError> {
+    sync::reauthorize_google_drive(&app, &state).await
+}
+
+#[tauri::command]
 pub async fn google_oauth_connect(
     app: AppHandle,
     state: State<'_, AppState>,

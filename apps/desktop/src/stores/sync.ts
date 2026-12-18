@@ -165,6 +165,17 @@ export const useSyncStore = defineStore('sync', () => {
     }
   }
 
+  async function reauthorizeGoogleDrive() {
+    if (busy.value || status.value.syncing) return;
+    busy.value = true;
+    try {
+      await api.reauthorizeGoogleDrive();
+    } finally {
+      busy.value = false;
+    }
+    return syncNow();
+  }
+
   async function setupGoogleDriveVault(masterPassword: string) {
     busy.value = true;
     try {
@@ -254,6 +265,7 @@ export const useSyncStore = defineStore('sync', () => {
     loginVault,
     getGoogleOAuthConfig,
     connectGoogleAccount,
+    reauthorizeGoogleDrive,
     setupGoogleDriveVault,
     loginGoogleDriveVault,
     unlockVault,

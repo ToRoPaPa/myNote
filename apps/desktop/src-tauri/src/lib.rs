@@ -456,6 +456,7 @@ pub fn run() {
             commands::google_ocr_pdf_page,
             commands::get_google_oauth_config,
             commands::google_oauth_connect,
+            commands::reauthorize_google_drive,
             commands::setup_google_drive_vault,
             commands::login_google_drive_vault,
             commands::get_app_preferences,

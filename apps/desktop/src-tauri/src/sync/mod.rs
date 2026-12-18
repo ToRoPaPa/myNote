@@ -587,6 +587,79 @@ async fn request_google_tokens(
     client.exchange_auth_code(client_id, client_secret, &code, &verifier, &redirect_uri).await
 }
 
+async fn fetch_drive_vault(
+    client: &GoogleDriveClient,
+    access_token: &str,
+) -> Result<Option<GoogleVaultFile>, AppError> {
+    let Some(file) = client.find_file_by_name(access_token, "vault.json").await.map_err(map_gdrive_err)? else {
+        return Ok(None);
+    };
+    let raw = client.download_file_bytes(access_token, &file.id).await.map_err(map_gdrive_err)?;
+    serde_json::from_slice(&raw).map(Some)
+        .map_err(|e| AppError::Crypto(format!("Google Drive vault.json 格式錯誤: {e}")))
+}
+
+pub async fn reauthorize_google_drive(
+    app: &tauri::AppHandle,
+    state: &AppState,
+) -> Result<(), AppError> {
+    let _sync = state.sync_lock.lock().await;
+    let sess = current_session(state)?;
+    if sess.provider != SyncProvider::GoogleDrive {
+        return Err(AppError::InvalidInput("請先連結 Google Drive".into()));
+    }
+    let client_id = sess.google_client_id.as_deref()
+        .ok_or_else(|| AppError::InvalidInput("缺少原本的 Google OAuth Client ID".into()))?;
+    let client = GoogleDriveClient::new()?;
+    let hint = sess.account_email.as_deref().filter(|s| s.contains('@'));
+    let tokens = request_google_tokens(
+        app, &client, client_id, sess.google_client_secret.as_deref(), gdrive::GOOGLE_SCOPES, hint,
+    ).await?;
+    if tokens.scope.as_deref().is_some_and(|s| !scope_contains_drive_appdata(s)) {
+        return Err(AppError::InvalidInput(MISSING_DRIVE_SCOPE_MSG.into()));
+    }
+    let email = client.fetch_user_email(&tokens.access_token).await;
+    let vault = fetch_drive_vault(&client, &tokens.access_token).await?
+        .ok_or_else(|| AppError::InvalidInput("找不到原本的保險庫，請使用原 Google 帳號重新登入".into()))?;
+    replace_drive_tokens(state, &sess, email.as_deref(), &vault, tokens)
+}
+
+fn replace_drive_tokens(
+    state: &AppState,
+    sess: &VaultSession,
+    email: Option<&str>,
+    vault: &GoogleVaultFile,
+    tokens: gdrive::GoogleTokenResponse,
+) -> Result<(), AppError> {
+    if let Some(expected) = sess.account_email.as_deref().filter(|s| s.contains('@')) {
+        if !email.is_some_and(|e| expected.eq_ignore_ascii_case(e)) {
+            return Err(AppError::InvalidInput("無法確認原 Google 帳號，請使用原帳號重新登入".into()));
+        }
+    }
+    let refresh = tokens.refresh_token.filter(|s| !s.is_empty())
+        .ok_or_else(|| AppError::InvalidInput("Google 未提供離線授權，請重新登入並允許存取".into()))?;
+    let encrypted = encrypt_secret_string(&sess.dek, REFRESH_SECRET_AAD, &refresh)?;
+
+    // The browser may return after a lock, disconnect or vault change.
+    let mut guard = state.session.lock()
+        .map_err(|_| AppError::Internal("Session mutex poisoned".into()))?;
+    let current = guard.as_mut().filter(|s| {
+        s.provider == SyncProvider::GoogleDrive && s.account_email == sess.account_email
+            && s.dek == sess.dek && s.key_version == sess.key_version
+            && s.google_client_id == sess.google_client_id
+    }).ok_or_else(|| AppError::InvalidInput("同步已上鎖或帳號已變更，請重新操作".into()))?;
+    let mut db = crate::commands::lock_db(state)?;
+    let wrapped = db.get_sync_state(KEY_WRAPPED_DEK)?
+        .and_then(|json| serde_json::from_str::<WrappedKey>(&json).ok());
+    if wrapped.as_ref() != Some(&vault.wrapped_dek) || vault.key_version != sess.key_version {
+        return Err(AppError::InvalidInput("雲端保險庫與本機不符，已保留原有同步設定".into()));
+    }
+    db.set_sync_state(KEY_REFRESH_ENC, &encrypted)?;
+    current.refresh_token = Some(refresh);
+    current.access_token = Some(tokens.access_token);
+    Ok(())
+}
+
 pub async fn google_oauth_connect(
     app: &tauri::AppHandle,
     state: &AppState,
@@ -645,36 +718,7 @@ pub async fn google_oauth_connect(
         .await
         .unwrap_or_else(|| "Google 帳號".to_string());
 
-    let vault_ref = gclient
-        .find_file_by_name(&tokens.access_token, "vault.json")
-        .await
-        .map_err(|e| match e {
-            GoogleDriveError::Unauthorized(m) => AppError::InvalidInput(m),
-            GoogleDriveError::PageTokenExpired => {
-                AppError::Internal("Google Drive 頁面游標意外過期".into())
-            }
-            GoogleDriveError::Other(err) => err,
-        })?;
-
-    let remote_vault = match vault_ref {
-        Some(file_ref) => {
-            let raw = gclient
-                .download_file_bytes(&tokens.access_token, &file_ref.id)
-                .await
-                .map_err(|e| match e {
-                    GoogleDriveError::Unauthorized(m) => AppError::InvalidInput(m),
-                    GoogleDriveError::PageTokenExpired => {
-                        AppError::Internal("Google Drive 頁面游標意外過期".into())
-                    }
-                    GoogleDriveError::Other(err) => err,
-                })?;
-            let parsed: GoogleVaultFile = serde_json::from_slice(&raw)
-                .map_err(|e| AppError::Crypto(format!("Google Drive vault.json 格式錯誤: {e}")))?;
-            Some(parsed)
-        }
-        None => None,
-    };
-
+    let remote_vault = fetch_drive_vault(&gclient, &tokens.access_token).await?;
     let vault_initialized = remote_vault.is_some();
     let key_version = remote_vault.as_ref().map(|v| v.key_version);
 
@@ -3117,6 +3161,68 @@ mod tests {
         let synced_note = db_b.get_note(&note.id).unwrap();
         assert_eq!(synced_note.title, "Drive Delta 測試");
         assert!(!synced_note.dirty);
+    }
+
+    #[test]
+    fn drive_relogin_only_replaces_tokens_for_the_original_unlocked_vault() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = Database::open_in_memory().unwrap();
+        let email = Some("owner@example.org");
+        let dek = generate_dek();
+        let vault = GoogleVaultFile {
+            format_version: 1,
+            salt_b64: B64.encode(generate_salt()),
+            kdf_params: KdfParams::default(),
+            wrapped_dek: wrap_dek(&dek, &generate_dek()).unwrap(),
+            recovery_wrapped_dek: None,
+            key_version: 1,
+            created_at: Utc::now().to_rfc3339(),
+        };
+        persist_vault_config(
+            &mut db, SyncProvider::GoogleDrive, None, email, &vault.salt_b64,
+            &vault.kdf_params, &vault.wrapped_dek, 1, &dek, "old-refresh",
+        ).unwrap();
+        db.set_sync_state(KEY_GDRIVE_PAGE_TOKEN, "cursor").unwrap();
+        db.set_sync_state(KEY_GDRIVE_APPLIED_FILES, "files").unwrap();
+        db.create_note(CreateNoteInput::default()).unwrap();
+        let original = db.get_sync_state(KEY_REFRESH_ENC).unwrap();
+        let state = AppState::new(db, dir.path().join("attachments"));
+        let session = VaultSession {
+            provider: SyncProvider::GoogleDrive, dek, key_version: 1, server_url: String::new(),
+            account_email: email.map(String::from), google_client_id: Some("client".into()),
+            google_client_secret: None, access_token: None, refresh_token: Some("old-refresh".into()),
+        };
+        *state.session.lock().unwrap() = Some(session.clone());
+        let tokens = gdrive::GoogleTokenResponse {
+            access_token: "new-access".into(), refresh_token: Some("new-refresh".into()),
+            expires_in: None, scope: Some(gdrive::GOOGLE_SCOPES.into()),
+        };
+        let mut other = vault.clone();
+        other.wrapped_dek = wrap_dek(&generate_dek(), &generate_dek()).unwrap();
+        let replace = |account, remote, credentials| {
+            replace_drive_tokens(&state, &session, account, remote, credentials)
+        };
+        assert!(replace(Some("wrong@example.org"), &vault, tokens.clone()).is_err());
+        assert!(replace(email, &other, tokens.clone()).is_err());
+        let mut missing = tokens.clone();
+        missing.refresh_token = None;
+        assert!(replace(email, &vault, missing).is_err());
+        assert_eq!(state.db.lock().unwrap().get_sync_state(KEY_REFRESH_ENC).unwrap(), original);
+        assert!(current_session(&state).unwrap().access_token.is_none());
+
+        replace(email, &vault, tokens.clone()).unwrap();
+        let current = current_session(&state).unwrap();
+        assert_eq!(current.access_token.as_deref(), Some("new-access"));
+        assert_eq!(current.refresh_token, tokens.refresh_token);
+        let db = state.db.lock().unwrap();
+        let stored = db.get_sync_state(KEY_REFRESH_ENC).unwrap().unwrap();
+        assert_eq!(decrypt_secret_string(&session.dek, REFRESH_SECRET_AAD, &stored).unwrap(), "new-refresh");
+        assert_eq!(db.get_sync_state(KEY_GDRIVE_PAGE_TOKEN).unwrap().as_deref(), Some("cursor"));
+        assert_eq!(db.get_sync_state(KEY_GDRIVE_APPLIED_FILES).unwrap().as_deref(), Some("files"));
+        assert_eq!(db.count_dirty_items().unwrap(), 1);
+        drop(db);
+        lock_vault(&state).unwrap();
+        assert!(replace(email, &vault, tokens).is_err());
     }
 
     #[test]

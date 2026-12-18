@@ -259,6 +259,10 @@ export function getGoogleOAuthConfig(): Promise<GoogleOAuthConfigStatus> {
   return invokeCmd('get_google_oauth_config');
 }
 
+export function reauthorizeGoogleDrive(): Promise<void> {
+  return invokeCmd('reauthorize_google_drive');
+}
+
 export function googleOAuthConnect(
   customClientId?: string,
   customClientSecret?: string,
